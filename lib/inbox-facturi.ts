@@ -61,6 +61,7 @@ export type InboxImportResult = {
     suma?: number | null
     data_document?: string | null
     platit?: boolean | null
+    data_platii?: string | null
   }
   extracted?: ExtractieInbox | null
 }
@@ -222,7 +223,7 @@ async function findExistingByOptionalColumn(sb: SupabaseService, column: string,
   if (!value) return null
   const { data, error } = await sb
     .from('documente')
-    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit')
+    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit,data_platii')
     .eq(column, value)
     .limit(1)
   if (error) return null
@@ -235,7 +236,7 @@ async function findExistingByMetadata(sb: SupabaseService, firmaId: string, extr
   if (!docNo && extracted.suma == null) return null
   const { data, error } = await sb
     .from('documente')
-    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit')
+    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit,data_platii')
     .eq('firma_id', firmaId)
     .limit(500)
   if (error) return null
@@ -341,6 +342,7 @@ export async function importInboxDocument({
   extractie,
   tranzactie,
   fortat = false,
+  fortaFirma = false,
 }: {
   sb: SupabaseService
   bytes: Uint8Array
@@ -359,6 +361,9 @@ export async function importInboxDocument({
   // Atribuire manuala: utilizatorul a decis ca documentul trebuie importat - nu-l mai respingem ca
   // "nu e factura" (ex. aviz de insotire a marfii eMAG, document fara serie FS).
   fortat?: boolean
+  // Firma impusa de utilizator (ex. a mentionat-o in asistent): documentul merge la firmaId, fara
+  // ca detectarea automata (CUI/AI/plata) sa-l reatribuie in alta parte. Luna ramane dupa data facturii.
+  fortaFirma?: boolean
 }): Promise<InboxImportResult> {
   if (!fortat && isNonInvoiceName(originalName)) {
     return {
@@ -432,6 +437,12 @@ export async function importInboxDocument({
   const byCui = candidates.find(f => f.cuiToate.some(c => norm(c) && norm(c) === norm(extracted?.firmaCui)))
   const bySlug = candidates.find(f => f.slug === extracted?.firmaSlug)
   let detected = extracted?.incredereFirma === 'sigur' ? (byCui || bySlug) : byCui || null
+  // Firma impusa de utilizator (fortaFirma): merge la firmaId fara reatribuire automata.
+  let fortaFirmaAplicat = false
+  if (fortaFirma) {
+    const fFortat = candidates.find(f => f.id === firmaId)
+    if (fFortat) { detected = fFortat; fortaFirmaAplicat = true }
+  }
   // Scanare determinista a CUI-ului nostru in textul PDF: daca AI-ul n-a putut atribui sigur firma,
   // dar CUI-ul uneia dintre firmele noastre apare tiparit/scris pe document (ex. factura de utilitati
   // emisa pe numele chiriasului, cu CUI-ul firmei adaugat pe ea), o asociem sigur - fara sa depinda de
@@ -507,7 +518,7 @@ export async function importInboxDocument({
     : null
   const targetLunaId = matchExtras?.luna_id || dateBasedLunaId
   const extension = mediaType === 'application/pdf' ? 'pdf' : mediaType === 'image/png' ? 'png' : 'jpg'
-  const status = detectatDupaCui ? 'sigur' : detected ? extracted?.incredereFirma || 'sigur' : 'verifica_firma'
+  const status = (detectatDupaCui || fortaFirmaAplicat) ? 'sigur' : detected ? extracted?.incredereFirma || 'sigur' : 'verifica_firma'
   const details = [
     extracted?.dataDocument,
     extracted?.furnizor,
@@ -520,7 +531,7 @@ export async function importInboxDocument({
   const path = `${target?.id || firmaId}/${targetLunaId}/inbox-facturi/${hash.slice(0, 12)}_${fileName}`
 
   const { data: existingRows } = await sb.from('documente')
-    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit')
+    .select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit,data_platii')
     .like('fisier_path', `%/inbox-facturi/${hash.slice(0, 12)}_%`)
     .limit(1)
   const existing = existingRows?.[0]
@@ -563,11 +574,11 @@ export async function importInboxDocument({
     asociere_detalii: match?.details || null,
     in_zip: true,
   }
-  let { data: doc, error } = await sb.from('documente').insert(insertBody).select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit').single()
+  let { data: doc, error } = await sb.from('documente').insert(insertBody).select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit,data_platii').single()
 
   if (error && /document_hash|factura_fingerprint|asociere_scor|asociere_detalii/.test(error.message || '')) {
     const { document_hash, factura_fingerprint, asociere_scor, asociere_detalii, ...fallbackBody } = insertBody
-    const fallback = await sb.from('documente').insert(fallbackBody).select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit').single()
+    const fallback = await sb.from('documente').insert(fallbackBody).select('id,firma_id,luna_id,fisier_nume,tranzactie_id,furnizor,numar_document,suma,data_document,platit,data_platii').single()
     doc = fallback.data
     error = fallback.error
   }

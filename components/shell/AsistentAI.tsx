@@ -129,15 +129,16 @@ export default function AsistentAI({ open, onClose, firme, firma, luna, cale }: 
     actualizeaza(s => ({ ...s, items: [...s.items, { tip: 'user', text: intrebare || (atasate.length ? 'Am atașat facturi.' : poze.length === 1 ? 'Am lipit o imagine.' : 'Am lipit imagini.'), fisiere: atasate.map(f => f.name), ...(poze.length ? { imagini: poze.map(p => p.previzualizare) } : {}) }] }))
     let context = ''
     if (atasate.length) {
-      if (!tinta.firma) { actualizeaza(s => ({ ...s, items: [...s.items, { tip: 'eroare', text: 'Alege firma în care intră facturile atașate.' }] })); return }
       setLucru(`Încarc ${atasate.length} ${atasate.length === 1 ? 'factură' : 'facturi'} în Inbox Facturi…`)
-      const fd = new FormData(); fd.set('firma', tinta.firma); fd.set('luna', tinta.luna); atasate.forEach(f => fd.append('file', f))
+      const fd = new FormData(); if (tinta.firma) fd.set('firma', tinta.firma); fd.set('luna', tinta.luna); atasate.forEach(f => fd.append('file', f))
       const res = await fetch('/api/asistent/incarca', { method: 'POST', body: fd }).catch(() => null)
       const d = res ? await res.json().catch(() => ({})) : { error: 'Încărcarea a eșuat.' }
       if (!res?.ok) context = `\n\n[Încărcarea facturilor atașate (${atasate.map(f => f.name).join(', ')}) a EȘUAT: ${d.error || 'eroare'}]`
       else {
-        const rez = (d.imported || []) as { duplicate?: boolean; skipped?: boolean; skipReason?: string; doc?: { id: string; fisier_nume: string; furnizor?: string; numar_document?: string; suma?: number; data_document?: string } }[]
-        context = `\n\n[Am atașat ${atasate.length} fișier(e), încărcate în Inbox Facturi la ${d.firma} · luna ${d.luna}. Rezultat: ${rez.map(r => r.skipped ? `sărit (${r.skipReason || 'motiv necunoscut'})` : r.doc ? `${r.duplicate ? 'DUPLICAT — ' : ''}${r.doc.fisier_nume} · furnizor ${r.doc.furnizor || '?'} · nr. ${r.doc.numar_document || '?'} · ${r.doc.suma ?? '?'} · ${r.doc.data_document || '?'} · id ${r.doc.id}` : 'fără document').join(' | ') || 'niciun document'}]`
+        const rez = (d.imported || []) as { duplicate?: boolean; skipped?: boolean; skipReason?: string; firma?: string; luna?: string; furnizor?: string; numar?: string; suma?: number; valuta?: string; data?: string; platit?: boolean; dataPlatii?: string; id?: string }[]
+        const linii = rez.map(r => r.skipped ? `sărit (${r.skipReason || 'motiv necunoscut'})`
+          : `${r.duplicate ? 'DUPLICAT — ' : ''}firma ${r.firma || '?'}${r.luna ? ` · luna ${r.luna}` : ''} · furnizor ${r.furnizor || '?'} · nr. ${r.numar || '?'} · ${r.suma ?? '?'} ${r.valuta || ''} · data ${r.data || '?'} · ${r.platit ? `PLĂTITĂ${r.dataPlatii ? ` (${r.dataPlatii})` : ''} — plata găsită în extras` : 'NEplătită — se va asocia cu plata la importul extrasului în care apare'} · id ${r.id || '?'}`)
+        context = `\n\n[Am atașat ${atasate.length} fișier(e) în Inbox Facturi${d.auto ? ' (firmă detectată automat după CUI)' : d.firmaAleasa ? ` la ${d.firmaAleasa}` : ''}. Rezultat per factură: ${linii.join(' | ') || 'niciun document'}]`
       }
     }
     const impliciti = atasate.length ? 'Am atașat facturi — spune-mi ce s-a încărcat și dacă e ceva de verificat.' : 'Uită-te la imaginea (imaginile) atașată și spune-mi ce vezi; dacă se poate, spune-mi ce e de făcut în platformă pe baza ei.'
@@ -234,7 +235,7 @@ export default function AsistentAI({ open, onClose, firme, firma, luna, cale }: 
         {fisiere.length > 0 && <>
           <div className={css.attached}>{fisiere.map((f, i) => <span key={i} className={css.fileChip}><Icon name="fileText" size={12} /><span>{f.name}</span><button type="button" aria-label={`Scoate ${f.name}`} onClick={() => setFisiere(p => p.filter((_, j) => j !== i))}>×</button></span>)}</div>
           <div className={css.target}>Intră în Inbox Facturi la
-            <select value={tinta.firma} onChange={e => setTinta(t => ({ ...t, firma: e.target.value }))} aria-label="Firma"><option value="">— alege firma —</option>{firme.map(f => <option key={f.slug} value={f.slug}>{f.nume}</option>)}</select>
+            <select value={tinta.firma} onChange={e => setTinta(t => ({ ...t, firma: e.target.value }))} aria-label="Firma"><option value="">— automat (după CUI) —</option>{firme.map(f => <option key={f.slug} value={f.slug}>{f.nume}</option>)}</select>
             luna <input value={tinta.luna} onChange={e => setTinta(t => ({ ...t, luna: e.target.value }))} aria-label="Luna (AAAA-LL)" style={{ width: 78 }} />
           </div>
         </>}
