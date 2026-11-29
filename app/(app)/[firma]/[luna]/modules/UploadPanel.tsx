@@ -12,6 +12,7 @@ interface Doc {
   furnizor?: string
   numar_document?: string | null
   suma?: number | null
+  suma_platita?: number | null
   data_document?: string | null
   platit?: boolean
   data_platii?: string|null
@@ -517,6 +518,11 @@ export default function UploadPanel({
                       <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-666666)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {doc.fisier_nume}
                       </div>
+                      {showPaidToggle && typeof doc.suma_platita === 'number' && doc.suma_platita > 0 && typeof doc.suma === 'number' && doc.suma_platita < doc.suma && (
+                        <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--accent)', marginTop: '2px' }} title="Se achită doar partea asta; plata din Extras se asociază pe suma aceasta, nu pe total.">
+                          achitat {doc.suma_platita.toFixed(2)} din {doc.suma.toFixed(2)} {doc.valuta || 'RON'} · rest {(doc.suma - doc.suma_platita).toFixed(2)} {doc.valuta || 'RON'}
+                        </div>
+                      )}
                     </div>
                     {isPaid && platitaAutomat(doc) && <span className="badge badge-success" title={doc.asociere_detalii || undefined} style={{ flexShrink: 0 }}>din Extras</span>}
                     {section === 'facturi-chitanta' && adaugatAutomat(doc) && (

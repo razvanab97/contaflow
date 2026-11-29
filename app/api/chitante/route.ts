@@ -342,7 +342,18 @@ export async function GET(req: NextRequest) {
   const { data, error } = await query
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ docs: data || [] })
+  const rows = (data || []) as Record<string, unknown>[]
+  let docs: Record<string, unknown>[] = rows
+  // Plata PARȚIALĂ reținută pe factură (suma_platita) — interogare separată, tolerantă: dacă migrarea
+  // suma_platita n-a rulat încă, lista rămâne intactă (fără informația parțială), nu dă eroare.
+  if (section === 'facturi-restante' && rows.length) {
+    const sp = await sb.from('documente').select('id,suma_platita').in('id', rows.map(d => String(d.id)))
+    if (!sp.error && sp.data) {
+      const m = new Map((sp.data as { id: string; suma_platita: number | null }[]).map(r => [r.id, r.suma_platita]))
+      docs = rows.map(d => ({ ...d, suma_platita: m.get(String(d.id)) ?? null }))
+    }
+  }
+  return NextResponse.json({ docs })
 }
 
 export async function POST(req: NextRequest) {

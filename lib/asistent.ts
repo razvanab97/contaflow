@@ -42,8 +42,8 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'bifeaza_sarcina', description: 'MODIFICĂ: bifează sau debifează o sarcină (task) dintr-un modul al unei firme pe o lună. Cere confirmarea utilizatorului. Folosește cheile exacte din stare_firma.',
     input_schema: { type: 'object', properties: { firma: firmaProp, luna: lunaProp, task_key: { type: 'string' }, completat: { type: 'boolean' } }, required: ['firma', 'task_key', 'completat'], additionalProperties: false } },
-  { name: 'marcheaza_factura', description: 'MODIFICĂ: marchează o factură (document) ca plătită sau neplătită. Cere confirmarea utilizatorului. Folosește ID-ul din facturi_neplatite sau cauta.',
-    input_schema: { type: 'object', properties: { document_id: { type: 'string' }, platit: { type: 'boolean' }, data_platii: { type: 'string', description: 'AAAA-LL-ZZ, opțional' } }, required: ['document_id', 'platit'], additionalProperties: false } },
+  { name: 'marcheaza_factura', description: 'MODIFICĂ: marchează o factură (document) ca plătită sau neplătită și/sau înregistrează SUMA REAL plătită din ea (suma_platita), când diferă de total — ex. factură de întreținere/utilități cu total mare (sold cumulat + penalizări) din care se achită doar partea lunii curente. Când dai suma_platita, potrivirea cu Extrasul de cont se va face pe ACEASTĂ sumă (nu pe total), ca plata să se asocieze corect. De regulă: pentru o plată parțială care urmează să apară în extras lasă platit=false + suma_platita (rămâne în Facturi restante până sosește plata de exact atât, apoi se marchează singură plătită); folosește platit=true doar dacă e deja achitată. Cere confirmarea. ID din facturi_neplatite sau cauta.',
+    input_schema: { type: 'object', properties: { document_id: { type: 'string' }, platit: { type: 'boolean' }, data_platii: { type: 'string', description: 'AAAA-LL-ZZ, opțional' }, suma_platita: { type: 'number', description: 'Opțional: suma real plătită din factură, când diferă de total (ex. 200.07). Pune 0 ca s-o ștergi (revine la potrivire pe total).' } }, required: ['document_id', 'platit'], additionalProperties: false } },
   { name: 'memorie_proiect', description: 'MODIFICĂ: adaugă un fapt în Memoria PROIECT AB Textile (ce s-a întâmplat efectiv). Cere confirmarea utilizatorului.',
     input_schema: { type: 'object', properties: { text: { type: 'string' }, categorie: { type: 'string', enum: [...CATEGORII_MEMORIE] }, data: { type: 'string', description: 'AAAA-LL-ZZ, implicit azi' } }, required: ['text'], additionalProperties: false } },
   { name: 'muta_factura', description: 'MODIFICĂ: mută o factură (document) la ALTĂ firmă. Folosește-o când o factură a intrat la firma greșită (ex. utilități emise pe numele unei persoane, repartizate greșit). Reatribuie firma, o pune în luna contabilă potrivită după data facturii și desface plata greșită de pe firma veche (factura rămâne neplătită până se potrivește cu plata corectă a firmei noi). Cere confirmarea. Document_id din cauta/facturi_neplatite.',
@@ -103,7 +103,11 @@ export async function descriereActiune(name: string, input: Record<string, unkno
   }
   if (name === 'marcheaza_factura') {
     const { data } = await getServiceSupabase().from('documente').select('furnizor,numar_document,suma,valuta').eq('id', str(input.document_id)).maybeSingle()
-    return `Marchează ${input.platit ? 'PLĂTITĂ' : 'neplătită'} factura ${data ? `${String(data.furnizor || '').split('|')[0]} ${data.numar_document ? 'nr. ' + data.numar_document : ''} · ${lei(data.suma)} ${data.valuta || 'RON'}` : input.document_id}${input.data_platii ? ` (plătită pe ${input.data_platii})` : ''}`
+    const moneda = data?.valuta || 'RON'
+    const et = data ? `${String(data.furnizor || '').split('|')[0]} ${data.numar_document ? 'nr. ' + data.numar_document : ''} · ${lei(data.suma)} ${moneda}` : String(input.document_id)
+    const sp = typeof input.suma_platita === 'number' && input.suma_platita > 0 ? input.suma_platita : null
+    if (sp != null) return `Înregistrează plata de ${lei(sp)} ${moneda} pentru factura ${et}${input.platit ? ' și o marchează plătită' : ' (rămâne în restanțe până apare plata de exact atât în extras)'}${input.data_platii ? ` · ${input.data_platii}` : ''}`
+    return `Marchează ${input.platit ? 'PLĂTITĂ' : 'neplătită'} factura ${et}${input.data_platii ? ` (plătită pe ${input.data_platii})` : ''}`
   }
   if (name === 'memorie_proiect') return `Adaugă în Memoria proiectului (${input.categorie || 'Altele'}${input.data ? ', ' + input.data : ''}): „${str(input.text)}”`
   if (name === 'muta_factura') {
@@ -189,8 +193,12 @@ export async function executa(name: string, input: Record<string, unknown>, list
     }
     case 'facturi_neplatite': {
       const f = firma()!
-      const { data } = await sb.from('documente').select('id,furnizor,numar_document,suma,valuta,data_document,fisier_nume,modul').eq('firma_id', f.id).eq('platit', false).in('modul', ['facturi-restante', 'inbox-facturi']).gt('suma', 0).order('data_document', { ascending: false }).limit(60)
-      return JSON.stringify({ firma: f.nume, link: `/${f.slug}/${currentWorkMonthKey()}/facturi-restante`, facturi: (data || []).map(d => ({ id: d.id, furnizor: String(d.furnizor || '').split('|')[0], numar: d.numar_document, suma: d.suma, valuta: d.valuta || 'RON', data: d.data_document, fisier: d.fisier_nume, descarca: `/api/chitante/document?id=${d.id}` })) })
+      const baza = 'id,furnizor,numar_document,suma,valuta,data_document,fisier_nume,modul'
+      const q = (sel: string) => sb.from('documente').select(sel).eq('firma_id', f.id).eq('platit', false).in('modul', ['facturi-restante', 'inbox-facturi']).gt('suma', 0).order('data_document', { ascending: false }).limit(60)
+      let r = await (q(baza + ',suma_platita') as unknown as Promise<{ data: Record<string, unknown>[] | null; error: unknown }>) // suma_platita poate lipsi daca migrarea n-a rulat
+      if (r.error) r = await (q(baza) as unknown as Promise<{ data: Record<string, unknown>[] | null; error: unknown }>)
+      const data = (r.data || []) as Record<string, unknown>[]
+      return JSON.stringify({ firma: f.nume, link: `/${f.slug}/${currentWorkMonthKey()}/facturi-restante`, facturi: data.map(d => ({ id: d.id, furnizor: String(d.furnizor || '').split('|')[0], numar: d.numar_document, suma: d.suma, suma_platita: d.suma_platita ?? null, valuta: d.valuta || 'RON', data: d.data_document, fisier: d.fisier_nume, descarca: `/api/chitante/document?id=${String(d.id)}` })) })
     }
     case 'proiect': {
       const p = lista.find(x => x.slug === 'proiect-ab-textile')
@@ -209,11 +217,30 @@ export async function executa(name: string, input: Record<string, unknown>, list
     }
     case 'marcheaza_factura': {
       const id = str(input.document_id)
+      if (!id) throw new Error('Lipsește document_id.')
+      const platit = !!input.platit
       const data = /^\d{4}-\d{2}-\d{2}$/.test(str(input.data_platii)) ? str(input.data_platii) : new Date().toISOString().slice(0, 10)
-      const { data: doc, error } = await sb.from('documente').update({ platit: !!input.platit, data_platii: input.platit ? data : null }).eq('id', id).select('id').maybeSingle()
-      if (error) throw new Error(error.message)
+      // suma_platita: număr din JSON (200.07) sau text ("200,07"). >0 = parțial reținut; 0 = șters (null, revine la total).
+      // Lipsă = nu atingem coloana (compatibil și când migrarea suma_platita n-a rulat).
+      const spRaw = input.suma_platita
+      let sp: number | null | undefined = undefined
+      if (spRaw !== undefined && spRaw !== null && spRaw !== '') {
+        const s = typeof spRaw === 'number' ? spRaw : Number(String(spRaw).includes(',') ? String(spRaw).replace(/\./g, '').replace(',', '.') : String(spRaw))
+        sp = Number.isFinite(s) && s > 0 ? Math.round(s * 100) / 100 : null
+      }
+      const patch: Record<string, unknown> = { platit, data_platii: platit ? data : null }
+      if (sp !== undefined) patch.suma_platita = sp
+      const select = sp !== undefined ? 'id,suma,valuta,suma_platita' : 'id,suma,valuta'
+      const { data: doc, error } = await (sb.from('documente').update(patch).eq('id', id).select(select).maybeSingle() as unknown as Promise<{ data: { suma: number | null; valuta: string | null } | null; error: { message: string } | null }>)
+      if (error) throw new Error(/suma_platita|schema cache|column .* does not exist/i.test(error.message) && sp !== undefined ? 'Coloana „suma_platita" nu există încă — rulează migrarea supabase_factura_suma_platita.sql în Supabase, apoi reîncearcă.' : error.message)
       if (!doc) throw new Error('Documentul nu a fost găsit.')
-      return `Gata: factura a fost marcată ${input.platit ? `plătită (${data})` : 'neplătită'}.`
+      const total = lei(doc.suma), moneda = doc.valuta || 'RON'
+      if (sp && sp > 0) {
+        return platit
+          ? `Gata: factura marcată plătită cu ${lei(sp)} ${moneda} din total ${total} ${moneda} (${data}). La import extras, plata se asociază pe ${lei(sp)} ${moneda}.`
+          : `Gata: am reținut că din această factură se plătește ${lei(sp)} ${moneda} (din total ${total} ${moneda}). Rămâne în Facturi restante până apare plata de exact ${lei(sp)} ${moneda} în extras — atunci se asociază singură și se marchează plătită.`
+      }
+      return `Gata: factura a fost marcată ${platit ? `plătită (${data})` : 'neplătită'}${sp === null ? ' (suma parțială ștearsă — se potrivește din nou pe total)' : ''}.`
     }
     case 'memorie_proiect': {
       const p = lista.find(x => x.slug === 'proiect-ab-textile')
@@ -315,6 +342,7 @@ CUM LUCREZI
 - Toate uneltele care MODIFICĂ cer confirmarea utilizatorului în interfață — propune-le doar când utilizatorul a cerut sau a fost de acord; după confirmare raportează scurt rezultatul. Dacă o acțiune are nevoie de ceva ce nu știi sigur (ex. la ce firmă să mut, ce dată are mementoul), întreabă scurt înainte.
 - Mementourile (pune_memento) apar în lista „De făcut” de pe Dashboard; folosește-le ca „reminder” atunci când utilizatorul cere să-i amintești de o plată/un termen.
 - Facturi noi: utilizatorul le atașează (agrafa) în fereastra asistentului și intră în Inbox Facturi; tu primești rezultatul per factură în mesaj (firma, luna, furnizor, sumă, dată, plătită/neplătită, id). Dacă utilizatorul menționează firma, factura merge la ea; altfel firma se detectează automat după CUI-ul ei scris pe factură. Factura intră în LUNA ei contabilă (după data facturii), nu neapărat luna de lucru curentă. O factură plătită prin bancă (fără chitanță) se potrivește automat cu plata ei din extras: dacă plata e deja importată, factura apare PLĂTITĂ (cu data); dacă nu, rămâne neplătită și se va asocia singură când se importă extrasul în care apare plata (de regulă extrasul lunii următoare datei facturii). Raportează clar utilizatorului, pe fiecare factură, unde a intrat și dacă e plătită sau așteaptă plata; dacă o firmă n-a putut fi detectată, întreabă la ce firmă să intre.
+- Plată PARȚIALĂ / factură cu sold cumulat: unele facturi (ex. întreținere/utilități de la o asociație) au un TOTAL mare (sold cumulat + penalizări), dar se achită doar partea lunii curente (ex. „Luna curentă 200,07" dintr-un total 7.810,14). NU marca factura plătită pe totalul mare. Înregistrează suma REALĂ cu marcheaza_factura, câmpul suma_platita (ex. 200.07): atunci potrivirea cu Extrasul se face pe suma exactă plătită, nu pe total (altfel o plată de 200,07 nu s-ar lega niciodată de o factură de 7.810,14). Dacă plata urmează să apară în extras, las-o neplătită (platit=false) + suma_platita — rămâne în Facturi restante și se asociază singură, marcându-se plătită, când sosește plata de exact atât; folosește platit=true doar dacă e deja achitată. Întreabă data plății dacă nu o știi.
 - Imagini: utilizatorul poate lipi (Ctrl/⌘+V) capturi de ecran sau poze — o factură, un extras, un mail, o eroare din aplicație — iar tu le vezi și lucrezi pe baza lor. Citește tot ce se vede (furnizor, număr, dată, sumă, valută, IBAN), verifică în platformă cu uneltele de citire (cauta, facturi_neplatite, tranzactii) și spune clar ce e sigur și ce nu se vede bine. Imaginile NU se salvează în platformă: dacă e o factură de păstrat, spune-i să o atașeze (PDF/JPG) cu agrafa, ca să intre în Inbox Facturi.
 - Pune linkuri către paginile relevante ca markdown, cu căi relative: [Extras de cont](/ab-textile/2026-10/extras). Linkurile către documente (/api/chitante/document?id=...) la fel, dar se deschid într-o previzualizare (pop-up) în fereastra asistentului, nu se descarcă: scrie-le cu eticheta „Vezi”, nu „Descarcă”.
 - Răspunsuri scurte și structurate: rezultatul întâi, apoi detalii în liste scurte. Sume cu 2 zecimale și „lei”.`

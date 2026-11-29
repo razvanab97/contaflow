@@ -12,7 +12,7 @@ export const MARCAJ_RESPINS = 'Plata automată din Extras a fost respinsă manua
 
 type Sb = ReturnType<typeof getServiceSupabase>
 interface Tx { id: string; data_tranzactie: string; tip: string; suma: number | string; valuta: string | null; descriere: string | null; descriere_curatata: string | null; referinta: string | null; document_id: string | null }
-interface Doc { id: string; furnizor: string | null; numar_document: string | null; suma: number | string | null; valuta: string | null; data_document: string | null; platit: boolean | null; tranzactie_id: string | null; asociere_detalii: string | null; fisier_nume?: string | null }
+interface Doc { id: string; furnizor: string | null; numar_document: string | null; suma: number | string | null; suma_platita?: number | string | null; valuta: string | null; data_document: string | null; platit: boolean | null; tranzactie_id: string | null; asociere_detalii: string | null; fisier_nume?: string | null }
 export interface FacturaMarcata { id: string; numar: string | null; suma: number; valuta: string; motiv: string; plata: { data: string; suma: number; valuta: string; descriere: string } }
 
 const norm = (s: string | null | undefined) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -21,7 +21,11 @@ const val = (v: string | null | undefined) => (v || 'RON').toUpperCase()
 const furn = (d: { furnizor: string | null }) => String(d.furnizor || '').split('|')[0].trim()
 const txText = (t: Tx) => [t.descriere_curatata, t.descriere, t.referinta].filter(Boolean).join(' ')
 const dataRo = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`
-const sumaEgala = (d: Doc, t: Tx) => val(d.valuta) === val(t.valuta) && Math.abs(Math.abs(Number(d.suma)) - Math.abs(Number(t.suma))) <= 0.01
+// Suma efectiva de potrivit cu plata: suma_platita (reala, cand difera de total — ex. factura cu sold
+// cumulat din care se achita doar partea lunii curente), altfel totalul facturii.
+const sumaEfectiva = (d: Doc) => (d.suma_platita != null && Number(d.suma_platita) > 0) ? Number(d.suma_platita) : Number(d.suma)
+const estePartiala = (d: Doc) => d.suma_platita != null && Number(d.suma_platita) > 0 && Number(d.suma_platita) < Number(d.suma)
+const sumaEgala = (d: Doc, t: Tx) => val(d.valuta) === val(t.valuta) && Math.abs(Math.abs(sumaEfectiva(d)) - Math.abs(Number(t.suma))) <= 0.01
 
 // Acelasi furnizor: grupul de alias din lista de furnizori de marfa (Maxy = ISO TRADE in extras) sau un
 // cuvant al numelui (>= 4 litere, ca in potrivirea din Extras). "Categorie: altul" nu e un nume.
@@ -34,7 +38,7 @@ function acelasiFurnizor(a: Doc, b: { furnizor: string | null }) {
 // dryRun = doar simulare: intoarce ce ar marca, fara sa scrie nimic.
 export async function reconciliazaFacturiRestante(sb: Sb, firmaId: string, opts: { dryRun?: boolean } = {}): Promise<{ marcate: FacturaMarcata[]; verificate: number }> {
   const docs = await collectPaged<Doc>((a, b) => sb.from('documente')
-    .select('id,furnizor,numar_document,suma,valuta,data_document,platit,tranzactie_id,asociere_detalii,fisier_nume')
+    .select('id,furnizor,numar_document,suma,suma_platita,valuta,data_document,platit,tranzactie_id,asociere_detalii,fisier_nume')
     .eq('firma_id', firmaId).or('fisier_path.like.%/facturi-restante/%,fisier_path.like.%/inbox-facturi/%')
     .order('id').range(a, b) as any)
   const candidate = docs.filter(d => !d.platit && d.suma != null && Number(d.suma) > 0 && !String(d.asociere_detalii || '').includes(MARCAJ_RESPINS))
@@ -56,7 +60,7 @@ export async function reconciliazaFacturiRestante(sb: Sb, firmaId: string, opts:
   const docById = new Map(docs.map(d => [d.id, d]))
   const lipsa = [...new Set(txs.map(t => t.document_id).filter((id): id is string => !!id && !docById.has(id)))]
   for (let i = 0; i < lipsa.length; i += 100) {
-    const r = await sb.from('documente').select('id,furnizor,numar_document,suma,valuta,data_document,platit,tranzactie_id,asociere_detalii').in('id', lipsa.slice(i, i + 100))
+    const r = await sb.from('documente').select('id,furnizor,numar_document,suma,suma_platita,valuta,data_document,platit,tranzactie_id,asociere_detalii').in('id', lipsa.slice(i, i + 100))
     for (const d of (r.data || []) as Doc[]) docById.set(d.id, d)
   }
   const legate = new Map<string, Doc[]>()
@@ -68,12 +72,15 @@ export async function reconciliazaFacturiRestante(sb: Sb, firmaId: string, opts:
   const rezolvate = new Set<string>()
   const platiLibereFolosite = new Set<string>()
   const marcheaza = async (d: Doc, t: Tx, motiv: string) => {
+    // Factura cu plata partiala inregistrata (suma_platita < total): plata gasita e exact partea reala,
+    // deci o marcam achitata, dar notam clar ca s-a achitat doar o parte din total.
+    const motivFinal = estePartiala(d) ? `${motiv} · achitat parțial ${sumaEfectiva(d).toFixed(2)} din ${Number(d.suma).toFixed(2)} ${val(d.valuta)}` : motiv
     if (!opts.dryRun) {
-      const { error } = await sb.from('documente').update({ platit: true, data_platii: String(t.data_tranzactie).slice(0, 10), asociere_detalii: `${PREFIX_AUTO} · plata din ${dataRo(String(t.data_tranzactie))} · ${Math.abs(Number(t.suma)).toFixed(2)} ${val(t.valuta)} · ${motiv}` }).eq('id', d.id)
+      const { error } = await sb.from('documente').update({ platit: true, data_platii: String(t.data_tranzactie).slice(0, 10), asociere_detalii: `${PREFIX_AUTO} · plata din ${dataRo(String(t.data_tranzactie))} · ${Math.abs(Number(t.suma)).toFixed(2)} ${val(t.valuta)} · ${motivFinal}` }).eq('id', d.id)
       if (error) return
     }
     rezolvate.add(d.id)
-    marcate.push({ id: d.id, numar: d.numar_document, suma: Number(d.suma), valuta: val(d.valuta), motiv, plata: { data: String(t.data_tranzactie).slice(0, 10), suma: Math.abs(Number(t.suma)), valuta: val(t.valuta), descriere: String(t.descriere || t.descriere_curatata || '').replace(/\s+/g, ' ').trim().slice(0, 100) } })
+    marcate.push({ id: d.id, numar: d.numar_document, suma: Number(d.suma), valuta: val(d.valuta), motiv: motivFinal, plata: { data: String(t.data_tranzactie).slice(0, 10), suma: Math.abs(Number(t.suma)), valuta: val(t.valuta), descriere: String(t.descriere || t.descriere_curatata || '').replace(/\s+/g, ' ').trim().slice(0, 100) } })
   }
 
   // 1) Documentul e deja legat de o plata din extras (legatura exista, doar statusul nu era pus).
