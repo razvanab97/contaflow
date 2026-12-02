@@ -84,7 +84,8 @@ export async function POST(req: NextRequest) {
     const f = (await firme()).find(x => x.cif === cif)
     if (!f) return NextResponse.json({ error: `Firma cu CIF ${cif} nu e în contul Oblio` }, { status: 400 })
     if (!f.serii.includes(serie)) return NextResponse.json({ error: `Seria „${serie}” nu e o serie de proforme a firmei ${f.nume}${f.serii.length ? ` (serii: ${f.serii.join(', ')})` : ' — creeaz-o întâi în Oblio (Setări → Serii documente → Proformă)'}` }, { status: 400 })
-    const tva = f.tva.find(x => x.nume === r.tva) || f.tva.find(x => x.implicit) || f.tva[0]
+    // cota se alege după nume + procent: Oblio are mai multe cote cu același nume (ex. „Redusa” 11% / 9% / 5%)
+    const tva = f.tva.find(x => `${x.nume}|${x.procent}` === r.tva) || f.tva.find(x => x.nume === r.tva) || f.tva.find(x => x.implicit) || f.tva[0]
     if (!tva) return NextResponse.json({ error: `Nu am găsit cotele de TVA ale firmei ${f.nume} în Oblio` }, { status: 502 })
 
     const tara = String(r.client?.tara || '').trim() || 'Romania', eRo = /^rom[aâ]nia$/i.test(tara)
