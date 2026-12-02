@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { deschideDocument, esteDocumentVizualizabil } from '@/lib/vizualizare'
 import Icon from '@/components/ui/Icon'
-import { pregatesteImagine, faraImagini, limiteazaImagini, MAX_IMAGINI, type ImagineAi } from '@/lib/asistent-imagini'
+import { pregatesteImagine, faraImagini, limiteazaImagini, istoricValid, MAX_IMAGINI, type ImagineAi } from '@/lib/asistent-imagini'
 import css from './AsistentAI.module.css'
 import { anuntaSarciniSchimbate } from '@/lib/sarcini-eveniment'
 
@@ -55,7 +55,7 @@ function citeste(): Stare { try { const s = JSON.parse(localStorage.getItem(CHEI
 function salveaza(s: Stare) {
   try {
     const items = s.items.slice(-80).map(it => it.tip === 'user' && it.imagini?.length ? { ...it, imagini: undefined, nrImagini: it.imagini.length } : it)
-    localStorage.setItem(CHEIE, JSON.stringify({ mesaje: faraImagini(s.mesaje).slice(-50), items }))
+    localStorage.setItem(CHEIE, JSON.stringify({ mesaje: istoricValid(faraImagini(s.mesaje), 50), items }))
   } catch {}
 }
 

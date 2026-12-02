@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { getServiceSupabase } from '@/lib/supabase/server'
 import { TOOLS, CU_CONFIRMARE, executa, descriereActiune, firme, instructiuni } from '@/lib/asistent'
+import { istoricValid } from '@/lib/asistent-imagini'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -37,7 +38,7 @@ const ETICHETE: Record<string, string> = {
 export async function POST(req: NextRequest) {
   if (!process.env.ANTHROPIC_API_KEY) return NextResponse.json({ error: 'ANTHROPIC_API_KEY lipsește.' }, { status: 500 })
   const body = await req.json().catch(() => ({})) as { mesaje?: Mesaje; text?: string; imagini?: { mediaType?: string; data?: string; nume?: string }[]; decizii?: { id: string; aproba: boolean }[]; pagina?: { firma?: string; luna?: string; cale?: string } }
-  const mesaje: Mesaje = Array.isArray(body.mesaje) ? body.mesaje.slice(-60) : []
+  const mesaje: Mesaje = istoricValid(Array.isArray(body.mesaje) ? body.mesaje : [], 60)
   const text = String(body.text || '').trim().slice(0, 8000)
   const imagini = (Array.isArray(body.imagini) ? body.imagini : []).slice(0, MAX_IMAGINI)
     .filter((i): i is { mediaType: TipImagine; data: string; nume?: string } => !!i && TIPURI_IMAGINE.includes(i.mediaType as TipImagine) && typeof i.data === 'string' && i.data.length <= MAX_CARACTERE_IMAGINE && /^[A-Za-z0-9+/]+={0,2}$/.test(i.data))

@@ -45,3 +45,16 @@ export function limiteazaImagini<T>(mesaje: T[], pastreaza = 2): T[] {
   const vechi = new Set(cuImagini.slice(0, Math.max(0, cuImagini.length - pastreaza)))
   return mesaje.map((m, i) => vechi.has(i) ? faraImaginiMesaj(m as Mesaj) as T : m)
 }
+
+// Taierea oarba a istoriei (slice(-N)) poate cadea INTRE un bloc `tool_use` (aruncat) si `tool_result`-ul lui
+// (pastrat): primul mesaj ramane un `tool_result` fara perechea lui, iar Anthropic da 400
+// („tool_result ... must have a corresponding tool_use block in the previous message"). Pornim mereu de la un
+// mesaj „user" curat (text/imagine, fara blocuri tool_result), pastrand coada; daca nu exista niciunul -> gol.
+const userCurat = (m: Mesaj) => m.role === 'user' && !(Array.isArray(m.content) && (m.content as Bloc[]).some(b => b?.type === 'tool_result'))
+export function istoricValid<T>(mesaje: T[], maxim = 60): T[] {
+  const curate: number[] = []
+  mesaje.forEach((m, i) => { if (userCurat(m as Mesaj)) curate.push(i) })
+  const tinta = Math.max(0, mesaje.length - maxim)
+  const start = curate.filter(i => i <= tinta).pop() ?? curate[0]   // ultimul inceput curat <= coada (pastreaza ~maxim), altfel primul disponibil
+  return start === undefined ? [] : mesaje.slice(start)
+}
