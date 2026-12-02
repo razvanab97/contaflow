@@ -30,7 +30,7 @@ async function oblio<T>(cif: string, cale: string, init?: RequestInit): Promise<
   try { return await unul(false) } catch (e) { if (!(e instanceof TokenExpirat)) throw e; return await unul(true) }
 }
 
-type FirmaProforma = { cif: string; nume: string; serii: string[]; tva: { nume: string; procent: number; implicit: boolean }[] }
+type FirmaProforma = { cif: string; nume: string; serii: string[]; seriiFactura: string[]; tva: { nume: string; procent: number; implicit: boolean }[] }
 
 async function firme(): Promise<FirmaProforma[]> {
   const { res, out } = await oblio<{ cif?: string; company?: string }[]>(CIF_AB_TEXTILE, '/nomenclature/companies')
@@ -42,11 +42,14 @@ async function firme(): Promise<FirmaProforma[]> {
       oblio<{ type?: string; name?: string }[]>(cif, `/nomenclature/series?cif=${cif}`).catch(() => null),
       oblio<{ name?: string; percent?: number | string; default?: boolean | number | string }[]>(cif, `/nomenclature/vat_rates?cif=${cif}`).catch(() => null),
     ])
-    const serii = (Array.isArray(s?.out.data) ? s!.out.data : []).filter(x => /proform/i.test(String(x.type || ''))).map(x => String(x.name || '').trim()).filter(Boolean)
+    const toateSeriile = Array.isArray(s?.out.data) ? s!.out.data : []
+    const serii = toateSeriile.filter(x => /proform/i.test(String(x.type || ''))).map(x => String(x.name || '').trim()).filter(Boolean)
+    // seriile de FACTURI ale firmei - pentru „Transformă în factură” (factura pe baza proformei)
+    const seriiFactura = toateSeriile.filter(x => /^factur/i.test(String(x.type || ''))).map(x => String(x.name || '').trim()).filter(Boolean)
     let tva = (Array.isArray(t?.out.data) ? t!.out.data : []).map(x => ({ nume: String(x.name || '').trim(), procent: Number(x.percent) || 0, implicit: !!x.default && String(x.default) !== '0' })).filter(x => x.nume)
     // AB Textile e neplătitoare de TVA: SFDD 0% pe primul loc (exact ca factura de cazare RH)
     if (cif === CIF_AB_TEXTILE) tva = [{ nume: 'SFDD', procent: 0, implicit: true }, ...tva.filter(x => x.nume !== 'SFDD').map(x => ({ ...x, implicit: false }))]
-    return { cif, nume: String(c.company || cif).trim(), serii, tva }
+    return { cif, nume: String(c.company || cif).trim(), serii, seriiFactura, tva }
   }))
 }
 
@@ -58,6 +61,8 @@ export async function GET(req: NextRequest) {
 }
 
 type Cerere = {
+  actiune?: 'factura'
+  proforma?: { serie?: string; numar?: string }; serieFactura?: string
   rezervareId?: string; index?: number
   cif?: string; serie?: string; tva?: string
   numeClient?: string; telefon?: string | null; email?: string | null
@@ -71,6 +76,7 @@ const zi = (d?: string) => { const [y, m, z] = String(d || '').split('-'); retur
 export async function POST(req: NextRequest) {
   if (!autorizat(req)) return NextResponse.json({ error: 'Neautorizat' }, { status: 401 })
   const r = await req.json().catch(() => ({})) as Cerere
+  if (r.actiune === 'factura') return facturaDinProforma(r)
   const cif = curat(r.cif), serie = String(r.serie || '').trim(), suma = Math.round(Number(r.suma) * 100) / 100
   const azi = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Bucharest' })
   const dataEmitere = /^\d{4}-\d{2}-\d{2}$/.test(String(r.dataEmitere || '')) ? String(r.dataEmitere) : azi
@@ -108,5 +114,33 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ serie: out.data.seriesName || serie, numar: out.data.number, link: out.data.link || null, firma: f.nume, cif, tva: tva.nume })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Emiterea proformei a eșuat' }, { status: 500 })
+  }
+}
+
+// „Transformă în factură” (cerut direct): factura fiscală emisă de Oblio PE BAZA proformei (referenceDocument type
+// Proforma - Oblio preia clientul și produsele din proformă), în seria de facturi aleasă a aceleiași firme. Aceeași
+// proformă nu poate deveni de două ori factură (idempotencyKey pe proformă), oricâte clicuri.
+async function facturaDinProforma(r: Cerere) {
+  const cif = curat(r.cif), serieF = String(r.serieFactura || '').trim()
+  const pSerie = String(r.proforma?.serie || '').trim(), pNumar = String(r.proforma?.numar || '').trim()
+  const azi = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Bucharest' })
+  const dataEmitere = /^\d{4}-\d{2}-\d{2}$/.test(String(r.dataEmitere || '')) ? String(r.dataEmitere) : azi
+  const lipsa = [!cif && 'firma', !serieF && 'seria facturii', !pSerie && 'seria proformei', !pNumar && 'numărul proformei'].filter(Boolean)
+  if (lipsa.length) return NextResponse.json({ error: `Lipsește: ${lipsa.join(', ')}` }, { status: 400 })
+  if (dataEmitere > azi) return NextResponse.json({ error: 'Factura nu se poate emite cu o dată din viitor' }, { status: 400 })
+  try {
+    const f = (await firme()).find(x => x.cif === cif)
+    if (!f) return NextResponse.json({ error: `Firma cu CIF ${cif} nu e în contul Oblio` }, { status: 400 })
+    if (!f.seriiFactura.includes(serieF)) return NextResponse.json({ error: `Seria „${serieF}” nu e o serie de facturi a firmei ${f.nume}${f.seriiFactura.length ? ` (serii: ${f.seriiFactura.join(', ')})` : ''}` }, { status: 400 })
+    const body = {
+      cif, seriesName: serieF, issueDate: dataEmitere, language: 'RO',
+      idempotencyKey: `apartpro-prof-fact-${cif}-${pSerie}-${pNumar}`,
+      referenceDocument: { type: 'Proforma', seriesName: pSerie, number: pNumar },
+    }
+    const { res, out } = await oblio<{ seriesName?: string; number?: string; link?: string }>(cif, '/docs/invoice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!res.ok || out.status !== 200 || !out.data?.number) return NextResponse.json({ error: `Oblio: ${out.statusMessage || `eroare ${res.status}`}` }, { status: 502 })
+    return NextResponse.json({ serie: out.data.seriesName || serieF, numar: out.data.number, link: out.data.link || null, firma: f.nume, cif, data: dataEmitere })
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : 'Emiterea facturii a eșuat' }, { status: 500 })
   }
 }
