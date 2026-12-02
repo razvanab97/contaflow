@@ -53,8 +53,34 @@ async function firme(): Promise<FirmaProforma[]> {
   }))
 }
 
+// Ultima factură a FIRMEI (toate seriile ei de facturi), direct din Oblio (cerut direct: „să nu poți factura pe o firmă
+// înainte de ziua ultimei facturi”): se citesc toate facturile (pagini de 100, fără să ne bazăm pe ordinea întoarsă),
+// inclusiv cele emise direct din Oblio și cele anulate (își păstrează numărul și data); ciornele nu contează.
+async function ultimaFacturaFirma(cif: string): Promise<{ data: string; numar: string } | null> {
+  let ultima: { data: string; numar: string; nr: number } | null = null
+  for (let offset = 0, pagini = 0; pagini < 100; offset += 100, pagini++) {
+    const q = new URLSearchParams({ cif, limitPerPage: '100', offset: String(offset), orderBy: 'issueDate', orderDir: 'DESC' })
+    const { res, out } = await oblio<{ issueDate?: string; number?: string | number; seriesName?: string; draft?: unknown }[]>(cif, `/docs/invoice/list?${q}`)
+    if (!res.ok || out.status !== 200 || !Array.isArray(out.data)) throw new Error(`Oblio (facturile firmei): ${out.statusMessage || `eroare ${res.status}`}`)
+    for (const f of out.data) {
+      if (f.draft && String(f.draft) !== '0' && String(f.draft).toLowerCase() !== 'false') continue
+      const d = String(f.issueDate || '').slice(0, 10), nr = Number(String(f.number ?? '').replace(/\D/g, '')) || 0
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && (!ultima || d > ultima.data || (d === ultima.data && nr > ultima.nr))) ultima = { data: d, nr, numar: `${f.seriesName || ''} ${f.number ?? ''}`.trim() }
+    }
+    if (out.data.length < 100) break
+  }
+  return ultima && { data: ultima.data, numar: ultima.numar }
+}
+
 export async function GET(req: NextRequest) {
   if (!autorizat(req)) return NextResponse.json({ error: 'Neautorizat' }, { status: 401 })
+  // ?ultima=<CIF> = ultima factură a firmei (pentru data minimă la „Transformă în factură”)
+  const cifUltima = curat(req.nextUrl?.searchParams?.get('ultima'))
+  if (cifUltima) {
+    try { return NextResponse.json({ ultima: await ultimaFacturaFirma(cifUltima) }) } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : 'Nu am putut citi ultima factură' }, { status: 502 })
+    }
+  }
   try { return NextResponse.json({ firme: await firme() }) } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Nu am putut citi firmele din Oblio' }, { status: 502 })
   }
@@ -132,6 +158,9 @@ async function facturaDinProforma(r: Cerere) {
     const f = (await firme()).find(x => x.cif === cif)
     if (!f) return NextResponse.json({ error: `Firma cu CIF ${cif} nu e în contul Oblio` }, { status: 400 })
     if (!f.seriiFactura.includes(serieF)) return NextResponse.json({ error: `Seria „${serieF}” nu e o serie de facturi a firmei ${f.nume}${f.seriiFactura.length ? ` (serii: ${f.seriiFactura.join(', ')})` : ''}` }, { status: 400 })
+    // nicio factură a firmei cu o dată mai veche decât ultima ei factură (cerut direct; numerotarea e cronologică)
+    const ultima = await ultimaFacturaFirma(cif)
+    if (ultima && dataEmitere < ultima.data) return NextResponse.json({ error: `Data facturii ${zi(dataEmitere)} e înaintea ultimei facturi a firmei ${f.nume} (${ultima.numar} din ${zi(ultima.data)}). Alege ${zi(ultima.data)} sau o dată ulterioară.`, ultima }, { status: 400 })
     const body = {
       cif, seriesName: serieF, issueDate: dataEmitere, language: 'RO',
       idempotencyKey: `apartpro-prof-fact-${cif}-${pSerie}-${pNumar}`,
