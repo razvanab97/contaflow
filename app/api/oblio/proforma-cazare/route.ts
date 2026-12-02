@@ -1,0 +1,111 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { oblioToken, tokenRefuzat } from '@/lib/oblio'
+import { TokenExpirat } from '@/lib/oblio-rh'
+import { autorizat } from '@/lib/factura-cazare'
+
+export const dynamic = 'force-dynamic'
+
+// Factura PROFORMĂ pentru o rezervare din ApartPro (cerut direct: „să avem și factura proforma, înainte de factură, acolo
+// unde vrem să facem, prin Oblio — să putem selecta firma”). Apelat DOAR server-to-server de ApartPro, cu secretul comun.
+// Spre deosebire de factura de cazare (fixă: AB Textile, seria RH, SPV), aici firma EMITENTĂ se alege: oricare firmă din
+// contul Oblio (AB Homes Invest / ABXHomes / AB Textile), cu seria ei de proforme și cota de TVA aleasă. Proforma nu e
+// document fiscal: nu ajunge în SPV și nu blochează factura de după.
+// GET  = firmele din contul Oblio, cu seriile de proformă și cotele de TVA ale fiecăreia (pentru alegerea din ApartPro)
+// POST = emite proforma
+
+const API = 'https://www.oblio.eu/api'
+const CIF_AB_TEXTILE = '52575850'   // neplătitoare de TVA - ca la factura RH (SFDD, 0%)
+const curat = (c: unknown) => String(c ?? '').toUpperCase().replace(/^RO/, '').replace(/\s/g, '')
+
+type Rasp<T> = { status?: number; statusMessage?: string; data?: T }
+// apel Oblio cu tokenul contului care are acces la CIF; dacă Oblio îl refuză ca expirat, încă o dată cu un token nou
+async function oblio<T>(cif: string, cale: string, init?: RequestInit): Promise<{ res: Response; out: Rasp<T> }> {
+  const unul = async (fortat: boolean) => {
+    const token = await oblioToken(cif, fortat)
+    const res = await fetch(`${API}${cale}`, { ...init, headers: { ...(init?.headers || {}), Authorization: `Bearer ${token}` }, cache: 'no-store' })
+    const out = await res.json().catch(() => ({})) as Rasp<T>
+    if (tokenRefuzat(res.status, out.statusMessage)) throw new TokenExpirat(out.statusMessage || 'token expirat')
+    return { res, out }
+  }
+  try { return await unul(false) } catch (e) { if (!(e instanceof TokenExpirat)) throw e; return await unul(true) }
+}
+
+type FirmaProforma = { cif: string; nume: string; serii: string[]; tva: { nume: string; procent: number; implicit: boolean }[] }
+
+async function firme(): Promise<FirmaProforma[]> {
+  const { res, out } = await oblio<{ cif?: string; company?: string }[]>(CIF_AB_TEXTILE, '/nomenclature/companies')
+  if (!res.ok || !Array.isArray(out.data)) throw new Error(`Oblio (firmele contului): ${out.statusMessage || `eroare ${res.status}`}`)
+  const lista = out.data.filter(c => curat(c.cif))
+  return Promise.all(lista.map(async c => {
+    const cif = curat(c.cif)
+    const [s, t] = await Promise.all([
+      oblio<{ type?: string; name?: string }[]>(cif, `/nomenclature/series?cif=${cif}`).catch(() => null),
+      oblio<{ name?: string; percent?: number | string; default?: boolean | number | string }[]>(cif, `/nomenclature/vat_rates?cif=${cif}`).catch(() => null),
+    ])
+    const serii = (Array.isArray(s?.out.data) ? s!.out.data : []).filter(x => /proform/i.test(String(x.type || ''))).map(x => String(x.name || '').trim()).filter(Boolean)
+    let tva = (Array.isArray(t?.out.data) ? t!.out.data : []).map(x => ({ nume: String(x.name || '').trim(), procent: Number(x.percent) || 0, implicit: !!x.default && String(x.default) !== '0' })).filter(x => x.nume)
+    // AB Textile e neplătitoare de TVA: SFDD 0% pe primul loc (exact ca factura de cazare RH)
+    if (cif === CIF_AB_TEXTILE) tva = [{ nume: 'SFDD', procent: 0, implicit: true }, ...tva.filter(x => x.nume !== 'SFDD').map(x => ({ ...x, implicit: false }))]
+    return { cif, nume: String(c.company || cif).trim(), serii, tva }
+  }))
+}
+
+export async function GET(req: NextRequest) {
+  if (!autorizat(req)) return NextResponse.json({ error: 'Neautorizat' }, { status: 401 })
+  try { return NextResponse.json({ firme: await firme() }) } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : 'Nu am putut citi firmele din Oblio' }, { status: 502 })
+  }
+}
+
+type Cerere = {
+  rezervareId?: string; index?: number
+  cif?: string; serie?: string; tva?: string
+  numeClient?: string; telefon?: string | null; email?: string | null
+  apartament?: string; checkin?: string; checkout?: string; nopti?: number; persoane?: number
+  canal?: string; codRezervare?: string | null
+  suma?: number; dataEmitere?: string
+  client?: { tara?: string; judet?: string; localitate?: string; adresa?: string; pj?: boolean; cui?: string; firma?: string; regCom?: string; platitorTva?: boolean }
+}
+const zi = (d?: string) => { const [y, m, z] = String(d || '').split('-'); return z ? `${z}.${m}.${y}` : '' }
+
+export async function POST(req: NextRequest) {
+  if (!autorizat(req)) return NextResponse.json({ error: 'Neautorizat' }, { status: 401 })
+  const r = await req.json().catch(() => ({})) as Cerere
+  const cif = curat(r.cif), serie = String(r.serie || '').trim(), suma = Math.round(Number(r.suma) * 100) / 100
+  const azi = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Bucharest' })
+  const dataEmitere = /^\d{4}-\d{2}-\d{2}$/.test(String(r.dataEmitere || '')) ? String(r.dataEmitere) : azi
+  const pj = !!r.client?.pj, firmaClient = String(r.client?.firma || '').trim(), cuiClient = curat(r.client?.cui)
+  const lipsa = [!r.rezervareId && 'ID rezervare', !cif && 'firma emitentă', !serie && 'seria de proformă', !(suma > 0) && 'suma',
+    !String(r.numeClient || '').trim() && !(pj && firmaClient) && 'numele clientului'].filter(Boolean)
+  if (lipsa.length) return NextResponse.json({ error: `Lipsește: ${lipsa.join(', ')}` }, { status: 400 })
+
+  try {
+    // firma, seria și cota TVA trebuie să existe în Oblio pentru firma aleasă (nu emitem pe ghicite)
+    const f = (await firme()).find(x => x.cif === cif)
+    if (!f) return NextResponse.json({ error: `Firma cu CIF ${cif} nu e în contul Oblio` }, { status: 400 })
+    if (!f.serii.includes(serie)) return NextResponse.json({ error: `Seria „${serie}” nu e o serie de proforme a firmei ${f.nume}${f.serii.length ? ` (serii: ${f.serii.join(', ')})` : ' — creeaz-o întâi în Oblio (Setări → Serii documente → Proformă)'}` }, { status: 400 })
+    const tva = f.tva.find(x => x.nume === r.tva) || f.tva.find(x => x.implicit) || f.tva[0]
+    if (!tva) return NextResponse.json({ error: `Nu am găsit cotele de TVA ale firmei ${f.nume} în Oblio` }, { status: 502 })
+
+    const tara = String(r.client?.tara || '').trim() || 'Romania', eRo = /^rom[aâ]nia$/i.test(tara)
+    const perioada = r.checkin && r.checkout ? `${zi(r.checkin)} – ${zi(r.checkout)}` : ''
+    const nopti = Number(r.nopti) || 0, pers = Number(r.persoane) || 0
+    const descriere = [String(r.numeClient || '').trim(), r.apartament, perioada, nopti ? `${nopti} ${nopti === 1 ? 'noapte' : 'nopți'}` : '', pers ? `${pers} pers.` : '', r.codRezervare ? `rezervare ${r.codRezervare}` : ''].filter(Boolean).join(' · ')
+    const body = {
+      cif, seriesName: serie, issueDate: dataEmitere, language: 'RO', currency: 'RON',
+      // același buton apăsat de două ori nu face două proforme; o proformă nouă (cerută intenționat) are alt index
+      idempotencyKey: `apartpro-prof-${r.rezervareId}-${cif}-${Math.max(0, Math.floor(Number(r.index) || 0))}`,
+      client: {
+        ...(pj && firmaClient ? { name: firmaClient, ...(cuiClient ? { cif: `${r.client?.platitorTva ? 'RO' : ''}${cuiClient}` } : {}), ...(r.client?.regCom ? { rc: String(r.client.regCom).trim() } : {}), vatPayer: r.client?.platitorTva ? 1 : 0 } : { name: String(r.numeClient).trim() }),
+        country: eRo ? 'Romania' : tara, state: String(r.client?.judet || '').trim() || '-', city: String(r.client?.localitate || '').trim() || '-', address: String(r.client?.adresa || '').trim() || '-',
+        ...(r.telefon ? { phone: r.telefon } : {}), ...(r.email ? { email: r.email } : {}), save: 0,
+      },
+      products: [{ name: 'Servicii de cazare', description: descriere, price: suma, quantity: 1, measuringUnit: 'buc', productType: 'Serviciu', vatName: tva.nume, vatPercentage: tva.procent, vatIncluded: 1, save: 0 }],
+    }
+    const { res, out } = await oblio<{ seriesName?: string; number?: string; link?: string }>(cif, '/docs/proforma', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!res.ok || out.status !== 200 || !out.data?.number) return NextResponse.json({ error: `Oblio: ${out.statusMessage || `eroare ${res.status}`}` }, { status: 502 })
+    return NextResponse.json({ serie: out.data.seriesName || serie, numar: out.data.number, link: out.data.link || null, firma: f.nume, cif, tva: tva.nume })
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : 'Emiterea proformei a eșuat' }, { status: 500 })
+  }
+}
