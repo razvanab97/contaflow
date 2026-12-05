@@ -3,14 +3,14 @@
 export default function ExtrasStats({
   total, documentate, neasociate, ignorate, pct,
   finalizat, finalizing, onToggleFinalizat, overallGata, finalizeMsg,
-  onExport, exportingDocs, exportError, culoare, deVerificat = 0, onShowDeVerificat, bonFizic = 0, onShowBonFizic,
+  onExport, exportingDocs, exportError, culoare, deVerificat = 0, onShowDeVerificat, bonFizic = 0, onShowBonFizic, nextLabel = null,
 }: {
   deVerificat?: number; onShowDeVerificat?: () => void
   bonFizic?: number; onShowBonFizic?: () => void
   total: number; documentate: number; neasociate: number; ignorate: number; pct: number
   finalizat: boolean; finalizing: boolean; onToggleFinalizat: (v: boolean) => void; overallGata: boolean; finalizeMsg?: { ok: boolean; text: string } | null
   onExport: () => void; exportingDocs: boolean; exportError: string
-  culoare: string
+  culoare: string; nextLabel?: string | null
 }) {
   if (total === 0) return null
   return (
@@ -49,8 +49,8 @@ export default function ExtrasStats({
             <button onClick={() => onToggleFinalizat(false)} disabled={finalizing} style={{ border:'none', background:'transparent', color:'var(--text-muted)', fontSize:'var(--fs-xs)', textDecoration:'underline', padding:'2px 6px', borderRadius:'var(--r-xs)' }}>anulează</button>
           </div>
         ) : overallGata ? (
-          <button onClick={() => onToggleFinalizat(true)} disabled={finalizing} className="btn btn-sm btn-primary" style={{ opacity:finalizing?.6:1 }}>
-            Marchează finalizat
+          <button onClick={() => onToggleFinalizat(true)} disabled={finalizing} className="btn btn-sm btn-primary" style={{ opacity:finalizing?.6:1 }} title={nextLabel ? `Marchează Extras de cont finalizat și treci la ${nextLabel}` : 'Marchează Extras de cont finalizat'}>
+            {finalizing ? 'Se salvează...' : nextLabel ? `Finalizează → ${nextLabel}` : 'Marchează finalizat'}
           </button>
         ) : null}
       </div>

@@ -1,5 +1,6 @@
 'use client'
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import FacturiModule from '../modules/FacturiModule'
 import NoteTranzactii from './NoteTranzactii'
 import type { TaskItem } from '../modules/TaskSection'
@@ -27,6 +28,7 @@ export default function ExtrasClient({ firma, lunaId, luna, lunaLabel, extrase: 
   firma: Firma; lunaId: string; luna: string; lunaLabel: string; extrase: Extras[]; slug: string; facturiTasks: TaskItem[]; extrasFinalizat: boolean
   nextLabel?: string | null; nextHref?: string | null
 }) {
+  const router = useRouter()
   const [pageTab, setPageTab] = useState<'extras'|'facturi'|'note'|'pdf'>('extras')
   const [finalizat, setFinalizat] = useState(initFinalizat)
   const [finalizing, setFinalizing] = useState(false)
@@ -275,6 +277,8 @@ export default function ExtrasClient({ firma, lunaId, luna, lunaLabel, extrase: 
       }
       anuntaSarciniSchimbate()
       setFinalizeMsg({ ok: true, text: value ? 'Salvat: Extras de cont e finalizat și apare bifat în Rezumatul lunii.' : 'Finalizarea a fost anulată.' })
+      // La finalizare mergem direct mai departe (Inbox Facturi / pasul următor); „anulează” (value=false) rămâne pe pagină.
+      if (value) { setFinalizing(false); router.push(nextHref || `/${slug}/${luna}`); return }
     } catch {
       setFinalizat(previous)
       setFinalizeMsg({ ok: false, text: `Nu s-a putut salva ${value ? 'finalizarea' : 'anularea'}: conexiune întreruptă. Încearcă din nou.` })
@@ -339,7 +343,7 @@ export default function ExtrasClient({ firma, lunaId, luna, lunaLabel, extrase: 
         <>
           <ExtrasStats
             total={scopedTxs.length} documentate={counts.ok} neasociate={counts.lipsa} ignorate={counts.na} pct={pct}
-            finalizat={finalizat} finalizing={finalizing} onToggleFinalizat={toggleFinalizat} overallGata={overallGata} finalizeMsg={finalizeMsg}
+            finalizat={finalizat} finalizing={finalizing} onToggleFinalizat={toggleFinalizat} overallGata={overallGata} finalizeMsg={finalizeMsg} nextLabel={nextLabel || null}
             onExport={exportDocuments} exportingDocs={exportingDocs} exportError={exportError}
             deVerificat={scopedTxs.filter(t => ignorareDeVerificat(t)).length}
             onShowDeVerificat={() => { setFilter('na'); setFlowFilter('debit'); setActiveTxIndex(0) }}
