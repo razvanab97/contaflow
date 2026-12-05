@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import JSZip from 'jszip'
 import { getServiceSupabase } from '@/lib/supabase/server'
 import { citesteBorderouEmag, ETICHETA_BORDEROU_EMAG, platformaDinTaskKey, RE_AVIZ_CASH, RE_AVIZ_CARD, type BorderouEmag, type TipBorderouEmag } from '@/lib/emag-borderou'
-import { lunaAvizeAsteptata } from '@/lib/emag-aviz-clasificare'
+import { lunaAvizeAsteptata, codPiataAviz } from '@/lib/emag-aviz-clasificare'
 import { esteLunaCalendaristica } from '@/lib/firma-config'
 import { citesteAvizComplet } from '@/lib/emag-aviz-complet'
 import { cursuriBnrSigur } from '@/lib/curs-bnr'
@@ -97,15 +97,21 @@ async function avizeLuna(sb: Sb, lunaId: string): Promise<AvizLuna[]> {
 const zile = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000
 // liniile de vanzare din aviz care se potrivesc (si nu se potrivesc cu „fara”, ex. card dar nu ramburs)
 const suma = (l: LinieCache[], re: RegExp, fara?: RegExp) => Math.round(l.filter(x => x.tip === 'vanzare' && re.test(x.descriere) && !(fara && fara.test(x.descriere))).reduce((s, x) => s + x.valoare, 0) * 100) / 100
+// Notificarea Heyblu nu mai are cheie proprie (intra la eMAG RO): o recunoastem dupa continut — doar „Incasari
+// Revolving”, fara incasari card/ramburs. Avizul RO obisnuit are card sau ramburs, deci nu se confunda.
+const esteHeyblu = (a: AvizLuna) => suma(a.linii, /revolving/i) > 0 && suma(a.linii, RE_AVIZ_CARD, RE_AVIZ_CASH) === 0 && suma(a.linii, RE_AVIZ_CASH) === 0
 
 function verifica(b: { tip: TipBorderouEmag; id: string; data: string | null; total: number; incasari?: number; peAviz?: Record<string, number>; platforma?: string | null }, avize: AvizLuna[]) {
   const inc = b.incasari ?? b.total
   // doar avizele aceleiasi platforme (RO cu RO, BG cu BG, HU cu HU) - sumele sunt in moneda platformei
   const cod = b.platforma?.replace('eMAG ', '').toLowerCase()
-  if (cod) avize = avize.filter(a => a.taskKey.includes(`_${cod}_`) || (cod === 'ro' && /heyblu/.test(a.taskKey)))
+  if (cod) avize = avize.filter(a => codPiataAviz(a.taskKey) === cod)
   const egal = (x: number, y: number) => Math.abs(x - y) < 0.05
+  // notificarile Heyblu apropiate de data avizului (±7 zile), ca sa le adaugam la cardul RO
+  const heybluAproape = (a: AvizLuna) => codPiataAviz(a.taskKey) === 'ro'
+    ? avize.filter(x => esteHeyblu(x) && x.data && a.data && zile(x.data, a.data) <= 7) : []
   if (b.tip === 'dp_cash' || b.tip === 'dp_card') {
-    const aproape = avize.filter(a => !/heyblu/.test(a.taskKey) && a.data && b.data && zile(a.data, b.data) <= 3 && a.linii.length)
+    const aproape = avize.filter(a => !esteHeyblu(a) && a.data && b.data && zile(a.data, b.data) <= 3 && a.linii.length)
     if (!aproape.length) return { stare: 'fara_aviz' as const, text: 'niciun aviz citit cu aceeași dată — încarcă avizul / deschide Concluzia eMAG' }
     for (const a of aproape) {
       if (b.tip === 'dp_cash') {
@@ -113,21 +119,18 @@ function verifica(b: { tip: TipBorderouEmag; id: string; data: string | null; to
         if (egal(r, inc)) return { stare: 'ok' as const, aviz: a.numar, platforma: platformaDinTaskKey(a.taskKey), text: `= Încasări ramburs din avizul ${a.numar}` }
       } else {
         const card = suma(a.linii, RE_AVIZ_CARD, RE_AVIZ_CASH)
-        const jum = a.taskKey.endsWith('_inceput') ? 'inceput' : 'jumatate'
-        const hey = avize.find(x => x.taskKey === `emag.aviz_heyblu_${jum}`)
-        const h = /_ro_/.test(a.taskKey) && hey?.total ? hey.total : 0
+        const h = Math.round(heybluAproape(a).reduce((s, x) => s + (x.total || 0), 0) * 100) / 100
         if (egal(card + h, inc)) return { stare: 'ok' as const, aviz: a.numar, platforma: platformaDinTaskKey(a.taskKey), text: `= card ${lei(card)} din avizul ${a.numar}${h ? ` + Heyblu ${lei(h)}` : ''}` }
       }
     }
-    const a = aproape.find(x => /_ro_/.test(x.taskKey)) || aproape[0]
+    const a = aproape.find(x => codPiataAviz(x.taskKey) === 'ro') || aproape[0]
     const asteptat = b.tip === 'dp_cash' ? suma(a.linii, RE_AVIZ_CASH) : suma(a.linii, RE_AVIZ_CARD, RE_AVIZ_CASH)
-    // RO card fara notificarea Heyblu din aceeasi jumatate: diferenta e (de obicei) chiar plata Heyblu
-    const jum = a.taskKey.endsWith('_inceput') ? 'inceput' : 'jumatate'
-    const faraHeyblu = b.tip === 'dp_card' && /_ro_/.test(a.taskKey) && !avize.some(x => x.taskKey === `emag.aviz_heyblu_${jum}`) && inc - asteptat > 0
+    // RO card fara nicio notificare Heyblu in preajma: diferenta e (de obicei) chiar plata Heyblu
+    const faraHeyblu = b.tip === 'dp_card' && codPiataAviz(a.taskKey) === 'ro' && !heybluAproape(a).length && inc - asteptat > 0
     return {
       stare: 'diferenta' as const, aviz: a.numar, platforma: platformaDinTaskKey(a.taskKey),
       text: faraHeyblu
-        ? `lipsește notificarea Heyblu (${jum === 'inceput' ? 'început' : 'jumătate'} de lună) — avizul ${a.numar} are card ${lei(asteptat)}, diferența de ${lei(inc - asteptat)} ar trebui să fie Heyblu`
+        ? `lipsește notificarea Heyblu — avizul ${a.numar} are card ${lei(asteptat)}, diferența de ${lei(inc - asteptat)} ar trebui să fie Heyblu`
         : `avizul ${a.numar} are ${lei(asteptat)} — diferență ${lei(inc - asteptat)}`,
     }
   }
@@ -167,8 +170,8 @@ function potrivesteDp(dps: DpPentruPotrivire[], avize: AvizLuna[]): Map<string, 
   const plus = (d: string, n: number) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10)
   for (const cod of ['ro', 'bg', 'hu']) {
     const platforma = `eMAG ${cod.toUpperCase()}`
-    const principale = avize.filter(a => a.taskKey.includes(`_${cod}_`) && a.data && a.linii.length).sort((x, y) => x.data!.localeCompare(y.data!))
-    const heyblu = cod === 'ro' ? avize.filter(a => /heyblu/.test(a.taskKey) && a.data && a.total).sort((x, y) => x.data!.localeCompare(y.data!)) : []
+    const principale = avize.filter(a => codPiataAviz(a.taskKey) === cod && !esteHeyblu(a) && a.data && a.linii.length).sort((x, y) => x.data!.localeCompare(y.data!))
+    const heyblu = cod === 'ro' ? avize.filter(a => esteHeyblu(a) && a.data && a.total).sort((x, y) => x.data!.localeCompare(y.data!)) : []
     for (const tip of ['dp_cash', 'dp_card'] as const) {
       const coada = dps.filter(d => d.tip === tip && d.data && (d.platforma ? d.platforma === platforma : cod === 'ro')).sort((x, y) => x.data!.localeCompare(y.data!))
       let anterior = ''
@@ -229,7 +232,7 @@ export async function GET(req: NextRequest) {
     const borderouri = citite.map(({ d, tip, citit, total }) => {
       let v: Verificare = platite.get(d.id) || verifica({ tip, id: d.numar_document || '', data: d.data_document, total, incasari: citit?.incasari, peAviz: citit?.peAviz, platforma: citit?.platforma }, avize)
       // DP neplatit in avizele lunii, dar cu un aviz ulterior lipsa: probabil platit in luna urmatoare
-      if (!platite.has(d.id) && v.stare !== 'ok' && d.data_document && !avize.some(a => !/heyblu/.test(a.taskKey) && a.data && a.data >= d.data_document!))
+      if (!platite.has(d.id) && v.stare !== 'ok' && d.data_document && !avize.some(a => !esteHeyblu(a) && a.data && a.data >= d.data_document!))
         v = { stare: 'fara_aviz' as const, text: `nicio plată eMAG după ${zi(d.data_document)} în avizele lunii — desfășurătorul se plătește cu următorul aviz (adaugă-l când apare)` }
       const platforma = citit?.platforma || ('platforma' in v ? v.platforma : null) || null
       return { id: d.id, tip, eticheta: ETICHETA_BORDEROU_EMAG[tip] || tip, platforma, nr: tip === 'extras_cont' ? null : d.numar_document, data: d.data_document, dataProcesare: v.dataProcesare || null, suma: total, valuta: citit?.valuta || 'RON', incasari: citit?.incasari ?? null, detalii: citit?.detalii || {}, fisier: d.fisier_nume, verificare: v }

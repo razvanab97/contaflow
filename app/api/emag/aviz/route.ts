@@ -3,7 +3,7 @@ import { finalizeazaDocument } from '@/lib/denumire-document'
 import { getServiceSupabase } from '@/lib/supabase/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { extractText, getDocumentProxy } from 'unpdf'
-import { clasificaAviz, esteAvizPlata, lunaAvizeAsteptata, ETICHETA_PIATA } from '@/lib/emag-aviz-clasificare'
+import { clasificaAviz, esteAvizPlata, lunaAvizeAsteptata, ETICHETA_PIATA, cheieAvizNoua } from '@/lib/emag-aviz-clasificare'
 import { esteLunaCalendaristica } from '@/lib/firma-config'
 
 interface ExtractedInvoice {
@@ -77,10 +77,11 @@ export async function GET(req: NextRequest) {
   const sb = getServiceSupabase()
 
   const { data: avize, error } = await sb.from('documente')
-    .select('id,furnizor,numar_document,fisier_nume,fisier_path,fisier_marime,suma,created_at')
+    .select('id,furnizor,numar_document,fisier_nume,fisier_path,fisier_marime,suma,created_at,data_document')
     .eq('luna_id', lunaId)
     .eq('modul', 'emag')
     .eq('tip_document', 'aviz_plata')
+    .order('data_document', { ascending: true, nullsFirst: true })
     .order('created_at', { ascending: true })
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
@@ -106,7 +107,7 @@ export async function GET(req: NextRequest) {
   const orphanByTask: Record<string, OrphanInvoice[]> = {}
   for (const doc of emagFacturiDocs || []) {
     if (linkedFacturaIds.has(doc.id)) continue
-    const taskKey = doc.furnizor || taskKeyFromPath(doc.fisier_path)
+    const taskKey = cheieAvizNoua(doc.furnizor || taskKeyFromPath(doc.fisier_path))
     if (!taskKey) continue
     if (!orphanByTask[taskKey]) orphanByTask[taskKey] = []
     orphanByTask[taskKey].push({
@@ -128,7 +129,7 @@ export async function GET(req: NextRequest) {
   // saptamanal): primul aviz ramane pe cheia task-ului, urmatoarele pe „cheie#2”, „cheie#3”... (aceleasi
   // facturi, aceeasi categorie) - interfata le arata ca randuri separate sub task.
   for (const a of avize || []) {
-    const baza = a.furnizor || ''
+    const baza = cheieAvizNoua(a.furnizor || '')
     let cheie = baza
     for (let n = 2; result[cheie]; n++) cheie = `${baza}#${n}`
     result[cheie] = {
@@ -185,7 +186,7 @@ export async function POST(req: NextRequest) {
       // acelasi aviz deja incarcat in categoria lui -> nu se incarca din nou
       const { data: deja } = await sbAuto.from('documente').select('id').eq('luna_id', lunaId).eq('modul', 'emag')
         .eq('tip_document', 'aviz_plata').eq('furnizor', c.taskKey).eq('numar_document', c.numar).limit(1)
-      if (deja?.length) return NextResponse.json({ ok: true, existent: true, taskKey: c.taskKey, avizNumber: c.numar, eticheta: `${ETICHETA_PIATA[c.piata]} · ${c.jumatate === 'inceput' ? 'început' : 'jumătate'} lună` })
+      if (deja?.length) return NextResponse.json({ ok: true, existent: true, taskKey: c.taskKey, avizNumber: c.numar, eticheta: ETICHETA_PIATA[c.piata] })
       taskKey = c.taskKey
     }
 
@@ -207,6 +208,8 @@ export async function POST(req: NextRequest) {
       tip_document: 'aviz_plata',
       furnizor: taskKey,
       numar_document: avizNumber,
+      // data avizului (platii) — pentru ordonarea „plata 1, 2, 3…” dupa data si pentru afisare
+      data_document: extracted.dataAviz || null,
       // moneda avizului e data de piata (BG=EUR, HU=HUF, rest RON) - altfel citirea generala putea lua
       // „RON” din nota de subsol („the payment was made in RON”) si numele iesea „... 228,08 RON”
       valuta: currencyForTaskKey(taskKey),

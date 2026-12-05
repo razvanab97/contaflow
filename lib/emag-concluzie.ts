@@ -1,5 +1,6 @@
 import { getServiceSupabase } from '@/lib/supabase/server'
 import { citesteAvizComplet, type LinieAviz } from '@/lib/emag-aviz-complet'
+import { cheieAvizNoua } from '@/lib/emag-aviz-clasificare'
 import { cursuriBnr } from '@/lib/curs-bnr'
 import { collectPaged } from '@/lib/raport-lunar'
 
@@ -9,11 +10,10 @@ import { collectPaged } from '@/lib/raport-lunar'
 // Cargus, Curiera, Woot etc.). Toate sumele in lei; pentru avizele in valuta se foloseste cursul
 // efectiv al incasarii din extras (cand se gaseste), altfel cursul BNR din data avizului.
 
+// Un rand pe piata (eMAG plateste de 3-4 ori pe luna); avizele vechi cu _inceput/_jumatate/heyblu se
+// normalizeaza pe cheia pietei prin cheieAvizNoua, deci raman etichetate corect.
 const AVIZ_LABEL: Record<string, string> = {
-  'emag.aviz_ro_inceput': 'RO · început de lună', 'emag.aviz_ro_jumatate': 'RO · jumătate de lună',
-  'emag.aviz_bg_inceput': 'BG · început de lună', 'emag.aviz_bg_jumatate': 'BG · jumătate de lună',
-  'emag.aviz_hu_inceput': 'HU · început de lună', 'emag.aviz_hu_jumatate': 'HU · jumătate de lună',
-  'emag.aviz_heyblu_inceput': 'Heyblu · început de lună', 'emag.aviz_heyblu_jumatate': 'Heyblu · jumătate de lună',
+  'emag.aviz_ro': 'eMAG RO', 'emag.aviz_bg': 'eMAG BG', 'emag.aviz_hu': 'eMAG HU',
 }
 function valutaAviz(taskKey: string, citita: string | null) {
   const k = taskKey.toLowerCase()
@@ -165,9 +165,9 @@ export async function getConcluzieEmag(lunaId: string): Promise<ConcluzieEmag> {
     const peTip = { vanzare: 0, comision: 0, voucher: 0, transport: 0, retur: 0, alte: 0 } as Record<LinieAviz['tip'], number>
     for (const l of c.linii) peTip[l.tip] = (peTip[l.tip] || 0) + l.valoare * rata
     for (const k of Object.keys(peTip) as LinieAviz['tip'][]) peTip[k] = r2(peTip[k])
-    avize.push({ documentId: a.id, taskKey, label: AVIZ_LABEL[taskKey] || taskKey, numar: a.numar_document || '', valuta, data: c.data, total, curs: Math.round(rata * 10000) / 10000, sursaCurs: sursa, totalLei: r2(total * rata), peTip, incasare })
+    avize.push({ documentId: a.id, taskKey, label: AVIZ_LABEL[cheieAvizNoua(taskKey)] || taskKey, numar: a.numar_document || '', valuta, data: c.data, total, curs: Math.round(rata * 10000) / 10000, sursaCurs: sursa, totalLei: r2(total * rata), peTip, incasare })
   }
-  avize.sort((x, y) => x.label.localeCompare(y.label))
+  avize.sort((x, y) => x.label.localeCompare(y.label) || (x.data || '').localeCompare(y.data || ''))
 
   const sum = (f: (a: AvizRezumat) => number) => r2(avize.reduce((s, a) => s + f(a), 0))
   const vanzari = sum(a => a.peTip.vanzare)

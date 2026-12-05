@@ -1,18 +1,38 @@
 // Recunoaste un aviz de plata eMAG din textul PDF-ului si alege singur categoria (task-ul) in care intra:
-// piata (RO / BG / HU), Heyblu („Incasari Revolving”, fara facturi) si jumatatea de luna (inceput / jumatate).
-// Fara AI: avizele eMAG au acelasi format in toate cele 3 limbi (antet bilingv cu „Payment notice”).
+// piata (RO / BG / HU). Fara AI: avizele eMAG au acelasi format in toate cele 3 limbi (antet bilingv cu
+// „Payment notice”). eMAG plateste acum de 3-4 ori pe luna, deci NU mai impartim pe jumatati de luna: un
+// singur task pe piata (`emag.aviz_ro` / `_bg` / `_hu`), iar avizele se stivuiesc ca „plata 1, 2, 3…” dupa data.
+// Heyblu nu mai e o categorie separata — notificarile „Incasari Revolving” intra tot la eMAG RO (o plata ca oricare).
 
-export type PiataAviz = 'ro' | 'bg' | 'hu' | 'heyblu'
+export type PiataAviz = 'ro' | 'bg' | 'hu'
 
 export interface AvizClasificat {
   numar: string            // ex. 2027-4100179446
   data: string             // AAAA-LL-ZZ
   piata: PiataAviz
-  jumatate: 'inceput' | 'jumatate'
-  taskKey: string          // ex. emag.aviz_ro_inceput
+  taskKey: string          // ex. emag.aviz_ro
 }
 
-export const ETICHETA_PIATA: Record<PiataAviz, string> = { ro: 'eMAG RO', bg: 'eMAG BG', hu: 'eMAG HU', heyblu: 'Heyblu' }
+export const ETICHETA_PIATA: Record<PiataAviz, string> = { ro: 'eMAG RO', bg: 'eMAG BG', hu: 'eMAG HU' }
+
+// Codul pietei dintr-o cheie de aviz, veche (`emag.aviz_ro_inceput`, `emag.aviz_heyblu_jumatate`) sau noua
+// (`emag.aviz_ro`). Heyblu => ro, pentru ca nu mai e separat.
+export function codPiataAviz(taskKey: string | null | undefined): PiataAviz | null {
+  const k = String(taskKey || '').toLowerCase()
+  if (/_bg(_|$)/.test(k)) return 'bg'
+  if (/_hu(_|$)/.test(k)) return 'hu'
+  if (/_ro(_|$)/.test(k) || /_heyblu(_|$)/.test(k)) return 'ro'
+  return null
+}
+
+// Cheia noua (un rand pe piata): colapseaza vechile _inceput/_jumatate si heyblu in cheia pietei. Atinge DOAR
+// cheile de aviz — `emag.facturi_*` si orice altceva raman neschimbate.
+export function cheieAvizNoua(taskKey: string | null | undefined): string {
+  const k = String(taskKey || '')
+  if (!/^emag\.aviz_/i.test(k)) return k
+  const cod = codPiataAviz(k)
+  return cod ? `emag.aviz_${cod}` : k
+}
 
 export function esteAvizPlata(text: string) {
   return /payment notice/i.test(text) && /payment notification/i.test(text)
@@ -32,12 +52,8 @@ export function clasificaAviz(text: string): AvizClasificat | null {
   if (monedaTotal === 'HUF' || (!monedaTotal && (/\bHUF\b/.test(text) || /Utalási részletező/i.test(text)))) piata = 'hu'
   else if (monedaTotal === 'EUR' || monedaTotal === 'BGN' || (!monedaTotal && /[А-Яа-я]{3,}/.test(text) && /\bEUR\b/.test(text))) piata = 'bg'
   else piata = 'ro'
-  // Notificarea Heyblu: aviz RO doar cu „Incasari Revolving”, fara nicio factura eMAG (serii *-MKTP-*)
-  if (piata === 'ro' && /revolving/i.test(text) && !/\b[A-Z]{1,2}-MKTP-\d+/.test(text)) piata = 'heyblu'
-
-  // Platile vin pe 2-3 ale lunii (inceput) si pe 17-18 (jumatate)
-  const jumatate = Number(d[1]) < 15 ? 'inceput' : 'jumatate'
-  return { numar, data, piata, jumatate, taskKey: `emag.aviz_${piata}_${jumatate}` }
+  // Heyblu („Incasari Revolving”, fara facturi eMAG) nu mai e separat — e tot o plata eMAG RO.
+  return { numar, data, piata, taskKey: `emag.aviz_${piata}` }
 }
 
 // Luna (AAAA-LL) in care trebuie sa cada avizele pentru luna de lucru: luna precedenta, sau aceeasi luna

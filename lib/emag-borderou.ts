@@ -41,7 +41,7 @@ export const RE_AVIZ_CASH = /ramburs|cash on delivery|utánvét|доставка
 export const RE_AVIZ_CARD = /card|online|карта|kártya|cărți/i
 
 export function platformaDinTaskKey(taskKey: string) {
-  const m = taskKey.match(/emag\.aviz_(ro|bg|hu|heyblu)_/)
+  const m = taskKey.match(/emag\.aviz_(ro|bg|hu|heyblu)(?:_|$)/)
   return m ? `eMAG ${m[1] === 'heyblu' ? 'RO' : m[1].toUpperCase()}` : null
 }
 

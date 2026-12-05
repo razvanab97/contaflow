@@ -707,13 +707,13 @@ export default function EmagModule({ firma, lunaId, tasks, checklistItems }: Pro
           etichete={Object.fromEntries(moduleTasks.filter(t => t.key.startsWith('emag.aviz_')).map(t => [t.key, t.label.replace(/^Aviz plată |^Notificare plată /, '')]))}
           onChange={loadAvize}/>
         {moduleTasks.filter(t => t.key.startsWith('emag.aviz_')).map(t => {
-          // plati in plus in aceeasi jumatate de luna: „cheie#2”, „cheie#3”... (vezi GET /api/emag/aviz)
+          // eMAG plateste de 3-4 ori pe luna: avizele se stivuiesc pe piata ca „cheie#2”, „cheie#3”... (vezi GET /api/emag/aviz)
           const extra = Object.keys(avizData).filter(k => k.startsWith(`${t.key}#`)).sort((a, b) => Number(a.split('#')[1]) - Number(b.split('#')[1]))
           return (
             <Fragment key={t.key}>
               <AvizUploadRow taskKey={t.key} label={extra.length ? `${t.label} · plata 1` : t.label} descriere={t.descriere} data={avizData[t.key]} firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare} onChange={loadAvize}/>
               {extra.map(k => (
-                <AvizUploadRow key={k} taskKey={t.key} label={`${t.label} · plata ${k.split('#')[1]}`} descriere={`Aviz ${avizData[k]?.avizNumber || ''} — încă o plată eMAG în aceeași jumătate de lună`} data={avizData[k]} firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare} onChange={loadAvize}/>
+                <AvizUploadRow key={k} taskKey={t.key} label={`${t.label} · plata ${k.split('#')[1]}`} descriere={`Aviz ${avizData[k]?.avizNumber || ''} — încă o plată eMAG din această lună`} data={avizData[k]} firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare} onChange={loadAvize}/>
               ))}
             </Fragment>
           )
