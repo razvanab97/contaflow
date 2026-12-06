@@ -75,6 +75,16 @@ export function sumaDePotrivit<T extends { suma: unknown; suma_platita?: unknown
   return (sp != null && Number(sp) > 0) ? { ...d, suma: sp } : d
 }
 
+// Data de referinta pentru apropierea de plata din extras: ziua REALA a platii (data_platii), cand e
+// cunoscuta - factura deja achitata la o zi stiuta (ex. inregistrata din asistent: "platita in data X");
+// altfel data facturii (data_document). Fara asta, o factura platita cu mult dupa emitere (emisa pe 1,
+// platita pe 20) nu ar mai cadea in fereastra de zile fata de data emiterii si nu s-ar lega singura de
+// tranzactia reala cand se importa extrasul. Conversia valutara ramane pe data_document (cursul BNR din
+// ziua facturii) - vezi diferentaSuma; aici se schimba doar ancora de timp.
+export function dataPotrivire(d: { data_document?: string | null; data_platii?: string | null }): string | null {
+  return d.data_platii || d.data_document || null
+}
+
 // Adauga echivalentul in lei (curs BNR din ziua documentului) pe un document in valuta - pentru afisare.
 export function cuEchivalentLei<T extends { suma?: any; valuta?: string | null; data_document?: string | null }>(d: T, curs: CursFn | null) {
   const conv = inLei(curs, d.suma, d.valuta, d.data_document)
@@ -89,7 +99,7 @@ export function cuEchivalentLei<T extends { suma?: any; valuta?: string | null; 
 // valuta platite in lei se compara prin cursul BNR (vezi diferentaSuma); cele in aceeasi moneda au
 // mereu prioritate.
 export async function matchInboxFacturi(firmaId: string, txs: any[]) {
-  const dRes = await fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=not.is.null&select=id,fisier_nume,furnizor,suma,suma_platita,valuta,data_document,numar_document`, { headers: H })
+  const dRes = await fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=not.is.null&select=id,fisier_nume,furnizor,suma,suma_platita,valuta,data_document,data_platii,numar_document`, { headers: H })
   if (!dRes.ok) return new Map<string, any>()
   const docs: any[] = await dRes.json()
   if (!docs?.length) return new Map<string, any>()
@@ -103,7 +113,8 @@ export async function matchInboxFacturi(firmaId: string, txs: any[]) {
     let bestCheie = Infinity
     for (const d of docs) {
       if (used.has(d.id) || d.suma == null) continue
-      if (d.data_document && daysBetween(d.data_document, tx.data_tranzactie) > 60) continue
+      const refData = dataPotrivire(d)
+      if (refData && daysBetween(refData, tx.data_tranzactie) > 60) continue
       const p = diferentaSuma(sumaDePotrivit(d), tx, curs)
       if (!p) continue
       // aceeasi moneda inaintea conversiei valutare, apoi cea mai mica diferenta
@@ -199,7 +210,7 @@ export async function potriviriSigure(firmaId: string, txs: any[]): Promise<Potr
   const [fRes, bRes, dRes] = await Promise.all([
     fetch(`${SB}/facturi_asteptate?firma_id=eq.${firmaId}&status=eq.asteptare&select=id,suma,data_factura,created_at`, { headers: H }),
     fetch(`${SB}/bonuri?firma_id=eq.${firmaId}&status=eq.asteptare&select=id,suma,data_bon,created_at`, { headers: H }),
-    fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=not.is.null&select=id,suma,suma_platita,valuta,data_document,furnizor`, { headers: H }),
+    fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=not.is.null&select=id,suma,suma_platita,valuta,data_document,data_platii,furnizor`, { headers: H }),
   ])
   const facturi: any[] = fRes.ok ? await fRes.json() : []
   const bonuri: any[] = bRes.ok ? await bRes.json() : []
@@ -216,10 +227,10 @@ export async function potriviriSigure(firmaId: string, txs: any[]): Promise<Potr
     // Facturile din Inbox au nevoie si de data documentului (fara data, potrivirea doar pe suma e prea slaba).
     // In valuta (platite din contul in lei): suma la cursul BNR in marja bancii + furnizorul in descrierea
     // platii + maxim 7 zile - vezi diferentaSuma.
-    ...inbox.filter(d => d.suma != null && d.data_document).map(d => { const de = sumaDePotrivit(d); return { tip: 'inbox' as const, id: d.id, ok: (tx: any) => {
-      if (daysBetween(d.data_document, tx.data_tranzactie) > 10) return false
+    ...inbox.filter(d => d.suma != null && d.data_document).map(d => { const de = sumaDePotrivit(d); const refData = dataPotrivire(d) as string; return { tip: 'inbox' as const, id: d.id, ok: (tx: any) => {
+      if (daysBetween(refData, tx.data_tranzactie) > 10) return false
       if ((d.valuta || 'RON').toUpperCase() === (tx.valuta || 'RON').toUpperCase()) return Math.abs(Number(de.suma) - Number(tx.suma)) < 0.01
-      return daysBetween(d.data_document, tx.data_tranzactie) <= 7 && !!diferentaSuma(de, tx, curs)
+      return daysBetween(refData, tx.data_tranzactie) <= 7 && !!diferentaSuma(de, tx, curs)
     } } }),
   ]
 
@@ -306,7 +317,7 @@ export async function matchGrupuriInbox(firmaId: string, txs: any[], exclude: { 
   const sugestii = new Map<string, { ids: string[]; docs: any[]; suma: number }>()
   const deschise = txs.filter(tx => !tx.document_id && tx.note !== 'na' && tx.tip === 'debit' && tx.suma != null && !exclude.tx.has(tx.id))
   if (!deschise.length) return sugestii
-  const dRes = await fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=gt.0&data_document=not.is.null&select=id,fisier_nume,furnizor,suma,suma_platita,valuta,data_document,numar_document`, { headers: H })
+  const dRes = await fetch(`${SB}/documente?firma_id=eq.${firmaId}&modul=eq.inbox_facturi&tranzactie_id=is.null&suma=gt.0&data_document=not.is.null&select=id,fisier_nume,furnizor,suma,suma_platita,valuta,data_document,data_platii,numar_document`, { headers: H })
   if (!dRes.ok) return sugestii
   const docs: any[] = (await dRes.json()).filter((d: any) => !exclude.docs.has(d.id))
   const ef = (d: any) => Number(sumaDePotrivit(d).suma) // suma efectiva de potrivit (partiala cand e cazul)
@@ -323,7 +334,7 @@ export async function matchGrupuriInbox(firmaId: string, txs: any[], exclude: { 
       !folosite.has(d.id) &&
       (d.valuta || 'RON').toUpperCase() === txValuta &&
       ef(d) < tinta &&
-      zi(d.data_document) >= ziTx - 10 && zi(d.data_document) <= ziTx + 30 &&
+      zi(dataPotrivire(d) as string) >= ziTx - 10 && zi(dataPotrivire(d) as string) <= ziTx + 30 &&
       (marketplace || furnizorInDescriere(d.furnizor, tx)))
       .slice(0, MAX_CANDIDATI_GRUP)
     if (cand.length < 2) continue
