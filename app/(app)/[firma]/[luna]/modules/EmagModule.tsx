@@ -331,7 +331,7 @@ function IncarcaTotZone({ firmaId, lunaId, culoare, etichete, onChange }: {
         <p style={{ fontSize:'var(--fs-sm)', fontWeight:700, color: stare ? 'var(--c-777777)' : culoare }}>
           {stare || '+ Încarcă tot — avize și facturi deodată'}
         </p>
-        {!stare && <p style={{ fontSize:'var(--fs-xs)', color:'var(--c-888888)', marginTop:'4px' }}>Fiecare aviz merge singur în categoria lui (RO / BG / HU / Heyblu, început sau jumătate de lună), iar facturile se leagă de avizul lor.</p>}
+        {!stare && <p style={{ fontSize:'var(--fs-xs)', color:'var(--c-888888)', marginTop:'4px' }}>Fiecare aviz merge singur la piața lui (RO / BG / HU) ca plata 1, 2, 3…, iar facturile se leagă de avizul lor.</p>}
       </div>
       <input ref={fileRef} type="file" multiple accept=".pdf,.jpg,.jpeg,.png" style={{ position:'absolute', width:1, height:1, padding:0, margin:-1, overflow:'hidden', clip:'rect(0,0,0,0)', whiteSpace:'nowrap', border:0 }} onChange={e => { if (e.target.files?.length) incarca(e.target.files); e.target.value = '' }}/>
       {rez.length > 0 && (
@@ -412,7 +412,13 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
   taskKey:string; label:string; descriere?:string; data?:AvizData; firmaId:string; lunaId:string; culoare:string
   onChange:()=>void|Promise<void>
 }) {
-  const [open, setOpen] = useState(false)
+  // Avizul cu facturi inca nedescarcate se deschide singur, ca sa vezi imediat ce ai de descarcat pe fiecare
+  // (dupa ce incarci 3-4 avize deodata, fiecare se deschide cu facturile lui). Se auto-deschide o singura data,
+  // ca sa nu lupte cu inchiderea manuala.
+  const facturiDeDescarcat = !!data?.documentId && (data?.invoices || []).some(inv => !inv.factura_document_id)
+  const [open, setOpen] = useState(facturiDeDescarcat)
+  const autoDeschis = useRef(facturiDeDescarcat)
+  useEffect(() => { if (facturiDeDescarcat && !autoDeschis.current) { setOpen(true); autoDeschis.current = true } }, [facturiDeDescarcat])
   const [uploading, setUploading] = useState(false)
   const [drag, setDrag] = useState(false)
   const [error, setError] = useState('')
@@ -424,17 +430,24 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
   const hasAviz = !!data?.documentId
   const orphanInvoices = data?.orphanInvoices || []
 
-  async function upload(file: File) {
+  // accepta si mai multe fisiere deodata (eMAG plateste de 3-4 ori pe luna): se incarca pe rand, toate pe aceeasi piata
+  async function upload(files: FileList | File[]) {
+    const lista = Array.from(files).filter(Boolean)
+    if (!lista.length) return
     setUploading(true); setError('')
-    const fd = new FormData()
-    fd.append('file', file)
-    fd.append('firmaId', firmaId)
-    fd.append('lunaId', lunaId)
-    fd.append('taskKey', taskKey)
-    const res = await fetch('/api/emag/aviz', { method:'POST', body:fd })
-    const d = await res.json().catch(() => ({}))
-    if (!res.ok) setError(d.error || 'Eroare la procesarea avizului')
-    else await onChange()
+    const erori: string[] = []
+    for (const file of lista) {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('firmaId', firmaId)
+      fd.append('lunaId', lunaId)
+      fd.append('taskKey', taskKey)
+      const res = await fetch('/api/emag/aviz', { method:'POST', body:fd })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) erori.push(lista.length > 1 ? `${file.name}: ${d.error || 'eroare'}` : (d.error || 'Eroare la procesarea avizului'))
+    }
+    setError(erori.join(' · '))
+    await onChange()
     setUploading(false)
   }
 
@@ -544,19 +557,67 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
                 onClick={() => fileRef.current?.click()}
                 onDragOver={e => { e.preventDefault(); setDrag(true) }}
                 onDragLeave={() => setDrag(false)}
-                onDrop={e => { e.preventDefault(); setDrag(false); e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]) }}
+                onDrop={e => { e.preventDefault(); setDrag(false); e.dataTransfer.files.length && upload(e.dataTransfer.files) }}
                 style={{ border:`1.5px dashed ${drag ? culoare : 'var(--c-252525)'}`, borderRadius:'var(--r-md)', padding:'14px', textAlign:'center', cursor:'pointer', background: drag ? `${tint(r,.04)}` : 'var(--c-0d0d0d)' }}
               >
                 <p style={{ fontSize:'var(--fs-sm)', color: uploading ? 'var(--c-777777)' : 'var(--c-888888)', fontWeight:600 }}>
-                  {uploading ? 'Se procesează avizul...' : orphanInvoices.length ? '+ Adaugă avizul lipsă (se leagă automat)' : '+ Adaugă aviz PDF'}
+                  {uploading ? 'Se procesează avizele...' : orphanInvoices.length ? '+ Adaugă avizul lipsă (se leagă automat)' : '+ Adaugă avize PDF (poți pune mai multe deodată)'}
                 </p>
               </div>
             </div>
           )}
-          <input ref={fileRef} type="file" accept=".pdf,application/pdf" style={{ position:'absolute', width:1, height:1, padding:0, margin:-1, overflow:'hidden', clip:'rect(0,0,0,0)', whiteSpace:'nowrap', border:0 }} onChange={e => e.target.files?.[0] && upload(e.target.files[0])}/>
+          <input ref={fileRef} type="file" multiple accept=".pdf,application/pdf" style={{ position:'absolute', width:1, height:1, padding:0, margin:-1, overflow:'hidden', clip:'rect(0,0,0,0)', whiteSpace:'nowrap', border:0 }} onChange={e => e.target.files?.length && upload(e.target.files)}/>
           {error && <p style={{ fontSize:'var(--fs-xs)', color:'var(--danger)', marginTop:'6px' }}>{error}</p>}
         </div>
       )}
+    </div>
+  )
+}
+
+// Dropzone mereu vizibil sub avizele unei piete: adauga 1 SAU mai multe avize deodata (eMAG plateste de
+// 3-4 ori pe luna). Fiecare fisier se incarca pe aceeasi piata si apare ca o plata separata (plata 1, 2, 3…),
+// cu facturile lui; randurile cu facturi de descarcat se deschid singure.
+function AvizMultiAdd({ taskKey, firmaId, lunaId, culoare, onChange }: {
+  taskKey:string; firmaId:string; lunaId:string; culoare:string; onChange:()=>void|Promise<void>
+}) {
+  const [uploading, setUploading] = useState(false)
+  const [drag, setDrag] = useState(false)
+  const [error, setError] = useState('')
+  const [progres, setProgres] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
+  const r = rgb(culoare)
+  async function adauga(files: FileList | File[]) {
+    const lista = Array.from(files).filter(Boolean)
+    if (!lista.length) return
+    setUploading(true); setError('')
+    const erori: string[] = []
+    for (let i = 0; i < lista.length; i++) {
+      if (lista.length > 1) setProgres(`Se încarcă ${i + 1}/${lista.length}…`)
+      const fd = new FormData()
+      fd.append('file', lista[i]); fd.append('firmaId', firmaId); fd.append('lunaId', lunaId); fd.append('taskKey', taskKey)
+      const res = await fetch('/api/emag/aviz', { method:'POST', body:fd })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) erori.push(lista.length > 1 ? `${lista[i].name}: ${d.error || 'eroare'}` : (d.error || 'Eroare la procesarea avizului'))
+    }
+    setProgres(''); setError(erori.join(' · '))
+    await onChange()
+    setUploading(false)
+  }
+  return (
+    <div>
+      <div
+        onClick={() => { if (!uploading) fileRef.current?.click() }}
+        onDragOver={e => { e.preventDefault(); setDrag(true) }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={e => { e.preventDefault(); setDrag(false); if (!uploading && e.dataTransfer.files.length) adauga(e.dataTransfer.files) }}
+        style={{ border:`1.5px dashed ${drag ? culoare : 'var(--c-222222)'}`, borderRadius:'var(--r-md)', padding:'10px', textAlign:'center', cursor: uploading ? 'default' : 'pointer', background: drag ? `${tint(r,.04)}` : 'transparent' }}
+      >
+        <p style={{ fontSize:'var(--fs-xs)', color: uploading ? 'var(--c-777777)' : 'var(--c-888888)', fontWeight:600 }}>
+          {uploading ? (progres || 'Se procesează avizele…') : '+ Adaugă avize (poți pune mai multe deodată)'}
+        </p>
+      </div>
+      <input ref={fileRef} type="file" multiple accept=".pdf,application/pdf" style={{ position:'absolute', width:1, height:1, padding:0, margin:-1, overflow:'hidden', clip:'rect(0,0,0,0)', whiteSpace:'nowrap', border:0 }} onChange={e => { if (e.target.files?.length) adauga(e.target.files); e.target.value = '' }}/>
+      {error && <p style={{ fontSize:'var(--fs-xs)', color:'var(--danger)', marginTop:'6px' }}>{error}</p>}
     </div>
   )
 }
@@ -704,7 +765,7 @@ export default function EmagModule({ firma, lunaId, tasks, checklistItems }: Pro
           </button>
         </div>
         <IncarcaTotZone firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare}
-          etichete={Object.fromEntries(moduleTasks.filter(t => t.key.startsWith('emag.aviz_')).map(t => [t.key, t.label.replace(/^Aviz plată |^Notificare plată /, '')]))}
+          etichete={Object.fromEntries(moduleTasks.filter(t => t.key.startsWith('emag.aviz_')).map(t => [t.key, t.label.replace(/^Avize? plată |^Notificare plată /, '')]))}
           onChange={loadAvize}/>
         {moduleTasks.filter(t => t.key.startsWith('emag.aviz_')).map(t => {
           // eMAG plateste de 3-4 ori pe luna: avizele se stivuiesc pe piata ca „cheie#2”, „cheie#3”... (vezi GET /api/emag/aviz)
@@ -715,6 +776,7 @@ export default function EmagModule({ firma, lunaId, tasks, checklistItems }: Pro
               {extra.map(k => (
                 <AvizUploadRow key={k} taskKey={t.key} label={`${t.label} · plata ${k.split('#')[1]}`} descriere={`Aviz ${avizData[k]?.avizNumber || ''} — încă o plată eMAG din această lună`} data={avizData[k]} firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare} onChange={loadAvize}/>
               ))}
+              <AvizMultiAdd taskKey={t.key} firmaId={firma.id} lunaId={lunaId} culoare={firma.culoare} onChange={loadAvize}/>
             </Fragment>
           )
         })}
