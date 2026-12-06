@@ -7,9 +7,10 @@ import { getDeFacut } from '@/lib/de-facut'
 import { getStareFirma } from '@/lib/sistem-lucru'
 import { getRestanteCount } from '@/lib/db'
 import { contextPlatforma } from '@/lib/proiect-context-platforma'
-import { adaugaMemorie, CATEGORII_MEMORIE } from '@/lib/proiect-memorie'
+import { adaugaMemorie, listaMemorie, categorieValida, CATEGORII_MEMORIE } from '@/lib/proiect-memorie'
 import { MOTIVE_IGNORARE } from '@/lib/tranzactii-reguli'
 import { GET as cautaGET } from '@/app/api/documente/cautare/route'
+import { DELETE as stergeDocumentHttp } from '@/app/api/chitante/document/route'
 
 // Asistentul AI al ContaFlow (pop-up global): uneltele pe care Claude le poate folosi peste toata
 // platforma. Uneltele de CITIRE ruleaza direct; cele care MODIFICA ceva nu ruleaza niciodata fara
@@ -19,7 +20,9 @@ type Sb = ReturnType<typeof getServiceSupabase>
 type Firma = { id: string; slug: string; nume: string; culoare: string }
 
 export const CU_CONFIRMARE = new Set(['bifeaza_sarcina', 'marcheaza_factura', 'memorie_proiect',
-  'muta_factura', 'schimba_luna_factura', 'marcheaza_tranzactie', 'pune_memento', 'rezolva_memento'])
+  'muta_factura', 'schimba_luna_factura', 'marcheaza_tranzactie', 'pune_memento', 'rezolva_memento',
+  'sterge_tranzactie', 'editeaza_tranzactie', 'adauga_tranzactie', 'sterge_factura', 'editeaza_factura',
+  'editeaza_memento', 'sterge_memento', 'editeaza_memorie', 'sterge_memorie'])
 
 const MOTIVE_KEYS = MOTIVE_IGNORARE.map(m => m.key)
 const MOTIVE_SET = new Set<string>(MOTIVE_KEYS)
@@ -58,6 +61,27 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', properties: { doar_deschise: { type: 'boolean', description: 'Implicit true (doar nerezolvate). false = și cele rezolvate.' }, firma: firmaProp }, additionalProperties: false } },
   { name: 'rezolva_memento', description: 'MODIFICĂ: marchează un memento ca rezolvat (sau îl redeschide). Cere confirmarea. Memento_id din vezi_memento.',
     input_schema: { type: 'object', properties: { memento_id: { type: 'string' }, rezolvat: { type: 'boolean', description: 'Implicit true (rezolvat). false = redeschide.' } }, required: ['memento_id'], additionalProperties: false } },
+  // --- ȘTERGERE / EDITARE / ADĂUGARE date reale (toate cer confirmarea utilizatorului) ---
+  { name: 'sterge_tranzactie', description: 'MODIFICĂ: ȘTERGE definitiv o tranzacție din extras (ex. o încasare/plată dublată sau raportată eronat de bancă). Scade și din totalurile Raportului Lunar. Dacă tranzacția avea o factură atașată, factura rămâne (se desface plata și revine în Facturi restante). Ireversibil — cere confirmarea. Tranzactie_id din tranzactii. Folosește-l doar când linia chiar e greșită; dacă e o operațiune reală care doar nu are nevoie de document justificativ (comision, transfer propriu, impozit), folosește marcheaza_tranzactie (ignorată), nu ștergerea.',
+    input_schema: { type: 'object', properties: { tranzactie_id: { type: 'string' } }, required: ['tranzactie_id'], additionalProperties: false } },
+  { name: 'editeaza_tranzactie', description: 'MODIFICĂ: schimbă câmpurile unei tranzacții din extras (sumă, tip credit/debit, dată, descriere, categorie) — ex. corectezi o sumă citită greșit la import. Doar câmpurile date se schimbă. Cere confirmarea. Tranzactie_id din tranzactii.',
+    input_schema: { type: 'object', properties: { tranzactie_id: { type: 'string' }, suma: { type: 'number' }, tip: { type: 'string', enum: ['credit', 'debit'] }, data: { type: 'string', description: 'AAAA-LL-ZZ' }, descriere: { type: 'string' }, categorie: { type: 'string' } }, required: ['tranzactie_id'], additionalProperties: false } },
+  { name: 'adauga_tranzactie', description: 'MODIFICĂ: adaugă MANUAL o tranzacție într-un extras al unei firme (ex. o operațiune lipsă din extrasul importat). Folosește-l rar — de regulă tranzacțiile vin din extrasul băncii. Cere confirmarea. Dacă firma are mai multe extrase (IBAN-uri) pe luna aceea, dă și iban-ul.',
+    input_schema: { type: 'object', properties: { firma: firmaProp, luna: lunaProp, tip: { type: 'string', enum: ['credit', 'debit'] }, suma: { type: 'number' }, data: { type: 'string', description: 'AAAA-LL-ZZ' }, descriere: { type: 'string' }, valuta: { type: 'string', description: 'Implicit RON' }, iban: { type: 'string', description: 'Opțional: IBAN-ul extrasului, când firma are mai multe pe luna aceea.' } }, required: ['firma', 'tip', 'suma', 'data', 'descriere'], additionalProperties: false } },
+  { name: 'sterge_factura', description: 'MODIFICĂ: ȘTERGE definitiv o factură/document (și fișierul). Dacă era legată de o plată din extras, tranzacția revine „fără document". Ireversibil — cere confirmarea. Document_id din cauta/facturi_neplatite. (Facturile eMAG din avize/calcul au ștergerea lor în pagina eMAG.)',
+    input_schema: { type: 'object', properties: { document_id: { type: 'string' } }, required: ['document_id'], additionalProperties: false } },
+  { name: 'editeaza_factura', description: 'MODIFICĂ: schimbă câmpurile unei facturi/document (furnizor, număr, sumă, valută, dată) — ex. corectezi o sumă sau un număr citit greșit. Doar câmpurile date se schimbă. Cere confirmarea. Document_id din cauta/facturi_neplatite.',
+    input_schema: { type: 'object', properties: { document_id: { type: 'string' }, furnizor: { type: 'string' }, numar_document: { type: 'string' }, suma: { type: 'number' }, valuta: { type: 'string' }, data_document: { type: 'string', description: 'AAAA-LL-ZZ' } }, required: ['document_id'], additionalProperties: false } },
+  { name: 'editeaza_memento', description: 'MODIFICĂ: schimbă un memento (text, dată scadentă, firmă). Doar câmpurile date se schimbă (data „" o șterge). Cere confirmarea. Memento_id din vezi_memento.',
+    input_schema: { type: 'object', properties: { memento_id: { type: 'string' }, text: { type: 'string' }, data: { type: 'string', description: 'AAAA-LL-ZZ, sau "" ca s-o ștergi' }, firma: firmaProp }, required: ['memento_id'], additionalProperties: false } },
+  { name: 'sterge_memento', description: 'MODIFICĂ: ȘTERGE definitiv un memento. Cere confirmarea. Memento_id din vezi_memento. (Dacă vrei doar să-l marchezi rezolvat, folosește rezolva_memento.)',
+    input_schema: { type: 'object', properties: { memento_id: { type: 'string' } }, required: ['memento_id'], additionalProperties: false } },
+  { name: 'vezi_memorie', description: 'Faptele din Memoria PROIECT AB Textile (ce s-a întâmplat efectiv), cu ID, dată, categorie și text — folosește ID-ul la editeaza_memorie/sterge_memorie. Opțional filtrezi pe interval de date.',
+    input_schema: { type: 'object', properties: { de: { type: 'string', description: 'AAAA-LL-ZZ, de la' }, pana: { type: 'string', description: 'AAAA-LL-ZZ, până la' } }, additionalProperties: false } },
+  { name: 'editeaza_memorie', description: 'MODIFICĂ: schimbă un fapt din Memoria proiectului (text, categorie, dată). Doar câmpurile date se schimbă. Cere confirmarea. Memorie_id din vezi_memorie.',
+    input_schema: { type: 'object', properties: { memorie_id: { type: 'string' }, text: { type: 'string' }, categorie: { type: 'string', enum: [...CATEGORII_MEMORIE] }, data: { type: 'string', description: 'AAAA-LL-ZZ' } }, required: ['memorie_id'], additionalProperties: false } },
+  { name: 'sterge_memorie', description: 'MODIFICĂ: ȘTERGE definitiv un fapt din Memoria proiectului. Cere confirmarea. Memorie_id din vezi_memorie.',
+    input_schema: { type: 'object', properties: { memorie_id: { type: 'string' } }, required: ['memorie_id'], additionalProperties: false } },
 ]
 
 export async function firme(sb: Sb): Promise<Firma[]> {
@@ -137,6 +161,66 @@ export async function descriereActiune(name: string, input: Record<string, unkno
   if (name === 'rezolva_memento') {
     const { data } = await getServiceSupabase().from('memento').select('text').eq('id', str(input.memento_id)).maybeSingle()
     return `Marchează memento „${data ? String(data.text).slice(0, 80) : str(input.memento_id)}” ${input.rezolvat === false ? 'nerezolvat (redeschis)' : 'rezolvat'}`
+  }
+  if (name === 'sterge_tranzactie') {
+    const { data } = await getServiceSupabase().from('tranzactii').select('data_tranzactie,suma,valuta,descriere_curatata,descriere').eq('id', str(input.tranzactie_id)).maybeSingle()
+    const et = data ? `${data.data_tranzactie} · ${lei(data.suma)} ${data.valuta || 'RON'} · ${String(data.descriere_curatata || data.descriere || '').slice(0, 60)}` : str(input.tranzactie_id)
+    return `ȘTERGE definitiv tranzacția ${et} (ireversibil; o factură atașată revine în restanțe)`
+  }
+  if (name === 'editeaza_tranzactie') {
+    const sch: string[] = []
+    if (typeof input.suma === 'number') sch.push(`sumă → ${lei(input.suma)}`)
+    if (input.tip) sch.push(`tip → ${str(input.tip)}`)
+    if (input.data) sch.push(`dată → ${str(input.data)}`)
+    if (input.descriere) sch.push(`descriere → „${str(input.descriere).slice(0, 40)}”`)
+    if (input.categorie) sch.push(`categorie → ${str(input.categorie)}`)
+    const { data } = await getServiceSupabase().from('tranzactii').select('data_tranzactie,suma,valuta').eq('id', str(input.tranzactie_id)).maybeSingle()
+    const et = data ? `${data.data_tranzactie} · ${lei(data.suma)} ${data.valuta || 'RON'}` : str(input.tranzactie_id)
+    return `Modifică tranzacția ${et}: ${sch.join(', ') || '(nimic)'}`
+  }
+  if (name === 'adauga_tranzactie') {
+    const fm = lista.find(x => x.slug === str(input.firma))
+    return `Adaugă în extras o tranzacție ${str(input.tip)} de ${lei(input.suma)} ${str(input.valuta).toUpperCase() || 'RON'} pe ${str(input.data)} la ${fm?.nume || input.firma}: „${str(input.descriere).slice(0, 50)}”`
+  }
+  if (name === 'sterge_factura') {
+    const { data } = await getServiceSupabase().from('documente').select('furnizor,numar_document,suma,valuta').eq('id', str(input.document_id)).maybeSingle()
+    const et = data ? `${String(data.furnizor || '').split('|')[0]} ${data.numar_document ? 'nr. ' + data.numar_document : ''} · ${lei(data.suma)} ${data.valuta || 'RON'}` : str(input.document_id)
+    return `ȘTERGE definitiv factura ${et} (ireversibil; o plată legată revine „fără document”)`
+  }
+  if (name === 'editeaza_factura') {
+    const sch: string[] = []
+    if (input.furnizor) sch.push(`furnizor → „${str(input.furnizor)}”`)
+    if (input.numar_document) sch.push(`număr → ${str(input.numar_document)}`)
+    if (typeof input.suma === 'number') sch.push(`sumă → ${lei(input.suma)}`)
+    if (input.valuta) sch.push(`valută → ${str(input.valuta).toUpperCase()}`)
+    if (input.data_document) sch.push(`dată → ${str(input.data_document)}`)
+    const { data } = await getServiceSupabase().from('documente').select('furnizor,numar_document').eq('id', str(input.document_id)).maybeSingle()
+    const et = data ? `${String(data.furnizor || '').split('|')[0]}${data.numar_document ? ' nr. ' + data.numar_document : ''}` : str(input.document_id)
+    return `Modifică factura ${et}: ${sch.join(', ') || '(nimic)'}`
+  }
+  if (name === 'editeaza_memento') {
+    const { data } = await getServiceSupabase().from('memento').select('text').eq('id', str(input.memento_id)).maybeSingle()
+    const sch: string[] = []
+    if (input.text) sch.push(`text → „${str(input.text).slice(0, 40)}”`)
+    if (input.data !== undefined) sch.push(ziRo(input.data) ? `scadent → ${ziRo(input.data)}` : 'fără dată scadentă')
+    if (input.firma !== undefined) { const fm = lista.find(x => x.slug === str(input.firma)); sch.push(`firmă → ${fm?.nume || '—'}`) }
+    return `Modifică mementoul „${data ? String(data.text).slice(0, 50) : str(input.memento_id)}”: ${sch.join(', ') || '(nimic)'}`
+  }
+  if (name === 'sterge_memento') {
+    const { data } = await getServiceSupabase().from('memento').select('text').eq('id', str(input.memento_id)).maybeSingle()
+    return `ȘTERGE definitiv mementoul „${data ? String(data.text).slice(0, 60) : str(input.memento_id)}”`
+  }
+  if (name === 'editeaza_memorie') {
+    const { data } = await getServiceSupabase().from('proiect_memorie').select('text').eq('id', str(input.memorie_id)).maybeSingle()
+    const sch: string[] = []
+    if (input.text) sch.push(`text → „${str(input.text).slice(0, 40)}”`)
+    if (input.categorie) sch.push(`categorie → ${str(input.categorie)}`)
+    if (input.data) sch.push(`dată → ${str(input.data)}`)
+    return `Modifică faptul din Memoria proiectului „${data ? String(data.text).slice(0, 50) : str(input.memorie_id)}”: ${sch.join(', ') || '(nimic)'}`
+  }
+  if (name === 'sterge_memorie') {
+    const { data } = await getServiceSupabase().from('proiect_memorie').select('text').eq('id', str(input.memorie_id)).maybeSingle()
+    return `ȘTERGE definitiv din Memoria proiectului faptul „${data ? String(data.text).slice(0, 60) : str(input.memorie_id)}”`
   }
   return name
 }
@@ -320,6 +404,137 @@ export async function executa(name: string, input: Record<string, unknown>, list
       if (!data) throw new Error('Mementoul nu a fost găsit.')
       return `Gata: memento „${String(data.text).slice(0, 60)}" marcat ${rez ? 'rezolvat' : 'nerezolvat'}.`
     }
+    case 'sterge_tranzactie': {
+      const id = str(input.tranzactie_id)
+      if (!id) throw new Error('Lipsește tranzactie_id.')
+      const { data: tx } = await sb.from('tranzactii').select('id,data_tranzactie,suma,valuta').eq('id', id).maybeSingle()
+      if (!tx) throw new Error('Tranzacția nu a fost găsită.')
+      // Desfacem orice factură legată (revine în restanțe), apoi ștergem tranzacția.
+      await sb.from('documente').update({ tranzactie_id: null, platit: false, data_platii: null }).eq('tranzactie_id', id)
+      const { error } = await sb.from('tranzactii').delete().eq('id', id)
+      if (error) throw new Error(error.message)
+      return `Gata: tranzacția ${tx.data_tranzactie} · ${lei(tx.suma)} ${tx.valuta || 'RON'} a fost ștearsă din extras. Dacă avea o factură atașată, aceasta a revenit în Facturi restante.`
+    }
+    case 'editeaza_tranzactie': {
+      const id = str(input.tranzactie_id)
+      if (!id) throw new Error('Lipsește tranzactie_id.')
+      const patch: Record<string, unknown> = {}
+      if (typeof input.suma === 'number' && Number.isFinite(input.suma)) patch.suma = Math.round(input.suma * 100) / 100
+      if (input.tip === 'credit' || input.tip === 'debit') patch.tip = input.tip
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str(input.data))) patch.data_tranzactie = str(input.data)
+      if (str(input.descriere)) patch.descriere_curatata = str(input.descriere).slice(0, 200)
+      if (str(input.categorie)) patch.categorie = str(input.categorie)
+      if (!Object.keys(patch).length) throw new Error('Nu ai dat niciun câmp de schimbat (sumă, tip, dată, descriere sau categorie).')
+      const { data: tx, error } = await sb.from('tranzactii').update(patch).eq('id', id).select('id').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!tx) throw new Error('Tranzacția nu a fost găsită.')
+      const cmp = Object.keys(patch).map(k => k === 'data_tranzactie' ? 'data' : k === 'descriere_curatata' ? 'descriere' : k)
+      return `Gata: tranzacția a fost actualizată (${cmp.join(', ')}).`
+    }
+    case 'adauga_tranzactie': {
+      const f = firma()!, luna = lunaValida(input.luna)
+      const tip = input.tip === 'credit' ? 'credit' : input.tip === 'debit' ? 'debit' : null
+      if (!tip) throw new Error('tip trebuie să fie "credit" sau "debit".')
+      const suma = typeof input.suma === 'number' ? input.suma : Number(input.suma)
+      if (!Number.isFinite(suma) || suma <= 0) throw new Error('Dă o sumă pozitivă.')
+      const data = str(input.data)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new Error('Dă data în format AAAA-LL-ZZ.')
+      const descriere = str(input.descriere)
+      if (!descriere) throw new Error('Dă o descriere pentru tranzacție.')
+      const id = await lunaId(sb, f.id, luna)
+      if (!id) throw new Error(`Luna ${workMonthLabel(luna)} nu e deschisă pentru ${f.nume}.`)
+      const { data: extrase } = await sb.from('extrase').select('id,iban,valuta').eq('luna_id', id)
+      const ex = (extrase || []) as { id: string; iban: string | null; valuta: string | null }[]
+      if (!ex.length) throw new Error(`${f.nume} nu are extras încărcat pe ${workMonthLabel(luna)} — adaugă întâi extrasul.`)
+      const ibanCerut = str(input.iban).replace(/\s/g, '')
+      const extras = ex.length === 1 ? ex[0] : (ibanCerut ? ex.find(e => String(e.iban || '').replace(/\s/g, '').includes(ibanCerut)) : undefined)
+      if (!extras) throw new Error(`${f.nume} are mai multe extrase pe ${workMonthLabel(luna)}: ${ex.map(e => e.iban || '(fără IBAN)').join(', ')}. Spune pe care IBAN să adaug tranzacția.`)
+      const valuta = (str(input.valuta).toUpperCase() || extras.valuta || 'RON')
+      const { error } = await sb.from('tranzactii').insert({ extras_id: extras.id, firma_id: f.id, data_tranzactie: data, descriere: `[adăugat manual] ${descriere}`, descriere_curatata: descriere.slice(0, 120), tip, suma: Math.round(suma * 100) / 100, valuta, referinta: null, categorie: null })
+      if (error) throw new Error(error.message)
+      return `Gata: am adăugat în extras o tranzacție ${tip} de ${lei(suma)} ${valuta} pe ${data} („${descriere}") la ${f.nume}, ${workMonthLabel(luna)}.`
+    }
+    case 'sterge_factura': {
+      const id = str(input.document_id)
+      if (!id) throw new Error('Lipsește document_id.')
+      const { data: doc } = await sb.from('documente').select('furnizor,numar_document,suma,valuta').eq('id', id).maybeSingle()
+      const url = new URL('http://intern/api/chitante/document'); url.searchParams.set('id', id)
+      const res = await stergeDocumentHttp(new NextRequest(url))
+      const body = await res.json().catch(() => ({})) as { error?: string }
+      if (!res.ok) throw new Error(body.error || 'Factura nu a putut fi ștearsă.')
+      const et = doc ? `${String(doc.furnizor || '').split('|')[0]}${doc.numar_document ? ` nr. ${doc.numar_document}` : ''}` : id
+      return `Gata: factura ${et} a fost ștearsă. Dacă era legată de o plată, tranzacția a revenit „fără document".`
+    }
+    case 'editeaza_factura': {
+      const id = str(input.document_id)
+      if (!id) throw new Error('Lipsește document_id.')
+      const patch: Record<string, unknown> = {}
+      if (str(input.numar_document)) patch.numar_document = str(input.numar_document)
+      if (typeof input.suma === 'number' && Number.isFinite(input.suma)) patch.suma = Math.round(input.suma * 100) / 100
+      if (str(input.valuta)) patch.valuta = str(input.valuta).toUpperCase()
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str(input.data_document))) patch.data_document = str(input.data_document)
+      if (str(input.furnizor)) {
+        const { data: cur } = await sb.from('documente').select('furnizor').eq('id', id).maybeSingle()
+        const parts = String(cur?.furnizor || '').split('|').map(s => s.trim())
+        parts[0] = str(input.furnizor)
+        patch.furnizor = parts.filter(Boolean).join(' | ')
+      }
+      if (!Object.keys(patch).length) throw new Error('Nu ai dat niciun câmp de schimbat (furnizor, număr, sumă, valută sau dată).')
+      const { data: doc, error } = await sb.from('documente').update(patch).eq('id', id).select('id').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!doc) throw new Error('Factura nu a fost găsită.')
+      const cmp = Object.keys(patch).map(k => k === 'numar_document' ? 'număr' : k === 'data_document' ? 'dată' : k)
+      return `Gata: factura a fost actualizată (${cmp.join(', ')}).`
+    }
+    case 'editeaza_memento': {
+      const id = str(input.memento_id)
+      if (!id) throw new Error('Lipsește memento_id.')
+      const patch: Record<string, unknown> = {}
+      if (str(input.text)) patch.text = str(input.text).slice(0, 500)
+      if (input.data !== undefined) patch.data_scadenta = /^\d{4}-\d{2}-\d{2}$/.test(str(input.data)) ? str(input.data) : null
+      if (input.firma !== undefined) { const fm = lista.find(x => x.slug === str(input.firma)); patch.firma_id = fm?.id || null }
+      if (!Object.keys(patch).length) throw new Error('Nu ai dat niciun câmp de schimbat (text, dată sau firmă).')
+      const { data, error } = await sb.from('memento').update(patch).eq('id', id).select('id').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!data) throw new Error('Mementoul nu a fost găsit.')
+      return 'Gata: mementoul a fost actualizat.'
+    }
+    case 'sterge_memento': {
+      const id = str(input.memento_id)
+      if (!id) throw new Error('Lipsește memento_id.')
+      const { data, error } = await sb.from('memento').delete().eq('id', id).select('id,text').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!data) throw new Error('Mementoul nu a fost găsit.')
+      return `Gata: mementoul „${String(data.text).slice(0, 60)}" a fost șters.`
+    }
+    case 'vezi_memorie': {
+      const p = lista.find(x => x.slug === 'proiect-ab-textile')
+      if (!p) return JSON.stringify({ mesaj: 'PROIECT AB Textile nu există în platformă.', memorie: [] })
+      const { memorie, lipsaMigrare } = await listaMemorie(sb, p.id, { de: str(input.de) || undefined, pana: str(input.pana) || undefined, limit: 200 })
+      if (lipsaMigrare) return JSON.stringify({ mesaj: 'Tabelul proiect_memorie nu există încă.', memorie: [] })
+      return JSON.stringify({ total: memorie.length, memorie: memorie.map(m => ({ id: m.id, data: m.data, categorie: m.categorie, text: m.text, sursa: m.sursa })) })
+    }
+    case 'editeaza_memorie': {
+      const id = str(input.memorie_id)
+      if (!id) throw new Error('Lipsește memorie_id.')
+      const patch: Record<string, unknown> = {}
+      if (str(input.text)) patch.text = str(input.text).slice(0, 2000)
+      if (str(input.categorie)) patch.categorie = categorieValida(input.categorie)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str(input.data))) patch.data = str(input.data)
+      if (!Object.keys(patch).length) throw new Error('Nu ai dat niciun câmp de schimbat (text, categorie sau dată).')
+      const { data, error } = await sb.from('proiect_memorie').update(patch).eq('id', id).select('id').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!data) throw new Error('Faptul din memorie nu a fost găsit.')
+      return 'Gata: faptul din Memoria proiectului a fost actualizat.'
+    }
+    case 'sterge_memorie': {
+      const id = str(input.memorie_id)
+      if (!id) throw new Error('Lipsește memorie_id.')
+      const { data, error } = await sb.from('proiect_memorie').delete().eq('id', id).select('id,text').maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!data) throw new Error('Faptul din memorie nu a fost găsit.')
+      return `Gata: faptul „${String(data.text).slice(0, 60)}" a fost șters din Memoria proiectului.`
+    }
   }
   throw new Error(`Unealtă necunoscută: ${name}`)
 }
@@ -338,7 +553,9 @@ CUM LUCREZI
 - Folosește uneltele ca să afli date reale; nu inventa sume, numere sau stări. Dacă ceva nu există în date, spune clar.
 - Pentru „ce am de făcut” pornește de la de_facut; pentru o firmă anume, stare_firma; pentru facturi/plăți/documente, cauta; pentru PROIECT AB Textile, proiect.
 - EȘTI UN ASISTENT CARE LUCREAZĂ, nu doar explică. Pe lângă citiri, POȚI executa acțiuni reale (cu confirmarea utilizatorului): bifezi/debifezi sarcini (bifeaza_sarcina), marchezi o factură plătită/neplătită (marcheaza_factura), MUȚI o factură la altă firmă (muta_factura) sau în altă lună (schimba_luna_factura), marchezi o tranzacție ignorată/de documentat (marcheaza_tranzactie), pui un memento cu dată (pune_memento), vezi/rezolvi mementouri (vezi_memento/rezolva_memento) și adaugi în memoria proiectului (memorie_proiect).
-- NU spune „nu pot / nu am unealtă / trebuie să o faci manual” pentru ceva ce există ca unealtă mai sus — propune direct acțiunea potrivită (cu confirmare) și fă-o. Când utilizatorul descrie un task („mută factura X la firma Y”, „amintește-mi să plătesc pe 02.12”, „ignoră comisionul ăsta”, „factura asta e pe luna greșită”), rezolvă-l tu cu uneltele; întâi găsește obiectul cu o citire (cauta/facturi_neplatite/tranzactii) ca să ai ID-ul corect, apoi propune modificarea.
+- POȚI și să ȘTERGI, să EDITEZI și să ADAUGI date reale, când utilizatorul îți cere (toate cu confirmare): ȘTERGI o tranzacție din extras (sterge_tranzactie — ex. o încasare dublată de bancă: o ștergi și se corectează și Raportul Lunar), îi EDITEZI câmpurile (editeaza_tranzactie — sumă/tip/dată/descriere/categorie citite greșit) sau ADAUGI una manual (adauga_tranzactie); ȘTERGI o factură (sterge_factura) sau îi EDITEZI câmpurile (editeaza_factura — furnizor/număr/sumă/valută/dată); EDITEZI sau ȘTERGI un memento (editeaza_memento/sterge_memento); vezi/editezi/ștergi fapte din Memoria proiectului (vezi_memorie/editeaza_memorie/sterge_memorie).
+- NU spune „nu pot / nu am unealtă / trebuie să o faci manual” pentru ceva ce există ca unealtă mai sus — propune direct acțiunea potrivită (cu confirmare) și fă-o, inclusiv ștergeri și editări. Când utilizatorul descrie un task („mută factura X la firma Y”, „șterge încasarea asta dublată”, „corectează suma tranzacției”, „amintește-mi să plătesc pe 02.12”, „ignoră comisionul ăsta”, „factura asta e pe luna greșită”), rezolvă-l tu cu uneltele; întâi găsește obiectul cu o citire (cauta/facturi_neplatite/tranzactii/vezi_memento/vezi_memorie) ca să ai ID-ul corect, apoi propune modificarea.
+- Ștergerile sunt IREVERSIBILE: folosește-le doar când utilizatorul cere clar să șteargă, iar în confirmare spune exact ce dispare. Pentru o tranzacție reală care doar nu are nevoie de document justificativ (comision, transfer propriu, impozit) preferă marcheaza_tranzactie (ignorată), nu ștergerea. „Totalul” din Raportul Lunar nu se editează direct — e calculat din tranzacții; dacă e greșit, corectează ori șterge tranzacția care îl strică.
 - Toate uneltele care MODIFICĂ cer confirmarea utilizatorului în interfață — propune-le doar când utilizatorul a cerut sau a fost de acord; după confirmare raportează scurt rezultatul. Dacă o acțiune are nevoie de ceva ce nu știi sigur (ex. la ce firmă să mut, ce dată are mementoul), întreabă scurt înainte.
 - Mementourile (pune_memento) apar în lista „De făcut” de pe Dashboard; folosește-le ca „reminder” atunci când utilizatorul cere să-i amintești de o plată/un termen.
 - Facturi noi: utilizatorul le atașează (agrafa) în fereastra asistentului și intră în Inbox Facturi; tu primești rezultatul per factură în mesaj (firma, luna, furnizor, sumă, dată, plătită/neplătită, id). Dacă utilizatorul menționează firma, factura merge la ea; altfel firma se detectează automat după CUI-ul ei scris pe factură. Factura intră în LUNA ei contabilă (după data facturii), nu neapărat luna de lucru curentă. O factură plătită prin bancă (fără chitanță) se potrivește automat cu plata ei din extras: dacă plata e deja importată, factura apare PLĂTITĂ (cu data); dacă nu, rămâne neplătită și se va asocia singură când se importă extrasul în care apare plata (de regulă extrasul lunii următoare datei facturii). Raportează clar utilizatorului, pe fiecare factură, unde a intrat și dacă e plătită sau așteaptă plata; dacă o firmă n-a putut fi detectată, întreabă la ce firmă să intre.
