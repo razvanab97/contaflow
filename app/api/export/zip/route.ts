@@ -9,6 +9,7 @@ import { generateBonuriPdfBytes } from '@/lib/bonuriPdf'
 import JSZip from 'jszip'
 import { primaPaginaLaExport } from '@/lib/eonInvoice'
 import { ordoneazaEmag, textPdf } from '@/lib/emag-ordine'
+import { generateExtrasTablePdfBytes } from '@/lib/extrasTablePdf'
 
 export const maxDuration = 120
 
@@ -64,19 +65,32 @@ export async function POST(req: NextRequest) {
     const moduleOrder = firmaSlug ? (FIRMA_CONFIGS[firmaSlug]?.module || []) : []
 
     // Extrase bancare — PDF-uri din bucket extrase-pdf
-    const { data: extrase } = await sb.from('extrase').select('id,valuta,pdf_path,pdf_nume').eq('luna_id', lunaId)
+    const { data: extrase } = await sb.from('extrase').select('id,valuta,pdf_path,pdf_nume,iban').eq('luna_id', lunaId)
     const extraseFiles: { id: string; name: string; data: ArrayBuffer; includePdf: boolean }[] = []
     const seenStatementHashes = new Set<string>()
     for (const e of extrase || []) {
-      if (!e.pdf_path) continue
-      const { data: b } = await sb.storage.from('extrase-pdf').download(e.pdf_path)
-      if (b) {
-        const buf = Buffer.from(await b.arrayBuffer())
-        const hash = hashBytes(buf)
-        const includePdf = !seenStatementHashes.has(hash)
-        seenStatementHashes.add(hash)
-        const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
-        extraseFiles.push({ id: e.id, name: e.pdf_nume || `extras_${e.valuta}.pdf`, data, includePdf })
+      if (e.pdf_path) {
+        const { data: b } = await sb.storage.from('extrase-pdf').download(e.pdf_path)
+        if (b) {
+          const buf = Buffer.from(await b.arrayBuffer())
+          const hash = hashBytes(buf)
+          const includePdf = !seenStatementHashes.has(hash)
+          seenStatementHashes.add(hash)
+          const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
+          extraseFiles.push({ id: e.id, name: e.pdf_nume || `extras_${e.valuta}.pdf`, data, includePdf })
+        }
+      } else {
+        // Extras importat din CSV, fara PDF al bancii atasat: generam un PDF cu tranzactiile lui, ca
+        // acest cont (ex. EUR) sa nu lipseasca din arhiva. Il adaugam in extraseFiles ca documentele
+        // tranzactiilor lui sa se grupeze sub el (nu la "remainingExtrasDocs").
+        const gen = await generateExtrasTablePdfBytes(e.id, { firmaNume, lunaLabel: luna, valuta: e.valuta, iban: e.iban })
+        if (gen) {
+          const data = gen.buffer.slice(gen.byteOffset, gen.byteOffset + gen.byteLength) as ArrayBuffer
+          extraseFiles.push({ id: e.id, name: `extras_${e.valuta || 'cont'}_din_csv.pdf`, data, includePdf: true })
+        } else {
+          // fara tranzactii randabile - inregistram doar id-ul, ca documentele lui sa se grupeze sub extras
+          extraseFiles.push({ id: e.id, name: '', data: new ArrayBuffer(0), includePdf: false })
+        }
       }
     }
 

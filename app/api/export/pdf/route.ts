@@ -9,6 +9,7 @@ import { generateDiscrepantePdfBytes } from '@/lib/discrepante-lista'
 import { generateBonuriPdfBytes } from '@/lib/bonuriPdf'
 import { primaPaginaLaExport } from '@/lib/eonInvoice'
 import { ordoneazaEmag, textPdf } from '@/lib/emag-ordine'
+import { generateExtrasTablePdfBytes } from '@/lib/extrasTablePdf'
 
 // Textul unui aviz eMAG din arhiva (pentru ordinea aviz -> facturile lui)
 async function textAvizDin(d: { fisier_path: string }) {
@@ -157,7 +158,7 @@ export async function POST(req: NextRequest) {
   // Extras bancare: la export complet, la scope.extras, sau când secțiunea e 'extras'
   const includeExtras = !scope || scope.extras || scope?.section === 'extras'
   const { data: statements } = includeExtras
-    ? await sb.from('extrase').select('id,pdf_path,pdf_nume').eq('luna_id', lunaId)
+    ? await sb.from('extrase').select('id,pdf_path,pdf_nume,valuta,iban').eq('luna_id', lunaId)
     : { data: [] }
   const extrasTxDocs = includeExtras ? await getExtrasTxDocs(sb, lunaId) : []
 
@@ -191,17 +192,25 @@ export async function POST(req: NextRequest) {
       txDocsByExtras.get(doc.extras_id)!.push(doc)
     }
     for (const s of statements || []) {
-      if (!s.pdf_path) continue
       if (!sectionMap.has('extras')) sectionMap.set('extras', [])
-      const { data } = await sb.storage.from('extrase-pdf').download(s.pdf_path)
-      if (data) {
-        const bytes = Buffer.from(await data.arrayBuffer())
-        const hash = hashBytes(bytes)
-        if (!seenStatementHashes.has(hash)) {
-          seenStatementHashes.add(hash)
-          sectionMap.get('extras')!.push({ path: '', name: s.pdf_nume || 'extras.pdf', type: 'application/pdf', bucket: 'memory', bytes })
+      if (s.pdf_path) {
+        const { data } = await sb.storage.from('extrase-pdf').download(s.pdf_path)
+        if (data) {
+          const bytes = Buffer.from(await data.arrayBuffer())
+          const hash = hashBytes(bytes)
+          if (!seenStatementHashes.has(hash)) {
+            seenStatementHashes.add(hash)
+            sectionMap.get('extras')!.push({ path: '', name: s.pdf_nume || 'extras.pdf', type: 'application/pdf', bucket: 'memory', bytes })
+          }
         }
+      } else {
+        // Extras importat din CSV, fara PDF al bancii atasat: generam un PDF cu tranzactiile lui,
+        // ca acest cont (ex. EUR) sa nu lipseasca din pachet.
+        const gen = await generateExtrasTablePdfBytes(s.id, { firmaNume, lunaLabel, valuta: s.valuta, iban: s.iban })
+        if (gen) sectionMap.get('extras')!.push({ path: '', name: `extras_${safeName(String(s.valuta || 'cont'))}_din_csv.pdf`, type: 'application/pdf', bucket: 'memory', bytes: gen })
       }
+      // Documentele tranzactiilor acestui extras - incluse MEREU, chiar daca extrasul n-are PDF propriu
+      // (altfel documentele unui cont importat din CSV s-ar pierde complet din pachet).
       for (const doc of txDocsByExtras.get(s.id) || []) {
         sectionMap.get('extras')!.push({ path: doc.fisier_path, name: doc.fisier_nume, type: doc.fisier_tip, bucket: 'documente' })
       }
@@ -298,16 +307,22 @@ export async function POST(req: NextRequest) {
       txDocsByExtras.get(doc.extras_id)!.push(doc)
     }
     for (const s of statements || []) {
-      if (!s.pdf_path) continue
-      const { data } = await sb.storage.from('extrase-pdf').download(s.pdf_path)
-      if (data) {
-        const bytes = Buffer.from(await data.arrayBuffer())
-        const hash = hashBytes(bytes)
-        if (!seenStatementHashes.has(hash)) {
-          seenStatementHashes.add(hash)
-          await embedDoc(merged, bytes, 'application/pdf', s.pdf_nume || 'extras.pdf')
+      if (s.pdf_path) {
+        const { data } = await sb.storage.from('extrase-pdf').download(s.pdf_path)
+        if (data) {
+          const bytes = Buffer.from(await data.arrayBuffer())
+          const hash = hashBytes(bytes)
+          if (!seenStatementHashes.has(hash)) {
+            seenStatementHashes.add(hash)
+            await embedDoc(merged, bytes, 'application/pdf', s.pdf_nume || 'extras.pdf')
+          }
         }
+      } else {
+        // Extras din CSV fara PDF al bancii: generam un PDF cu tranzactiile lui.
+        const gen = await generateExtrasTablePdfBytes(s.id, { firmaNume, lunaLabel, valuta: s.valuta, iban: s.iban })
+        if (gen) await embedDoc(merged, Buffer.from(gen), 'application/pdf', `extras_${safeName(String(s.valuta || 'cont'))}_din_csv.pdf`)
       }
+      // Documentele tranzactiilor - incluse mereu, chiar si cand extrasul n-are PDF propriu.
       for (const doc of txDocsByExtras.get(s.id) || []) {
         const { data: docBytes } = await sb.storage.from('documente').download(doc.fisier_path)
         if (!docBytes) continue
