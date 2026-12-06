@@ -62,8 +62,9 @@ type ExtractieBon = {
   tip: 'combustibil' | 'altul'
 }
 
-async function analyzeBon(bytes: Uint8Array, mediaType: string): Promise<ExtractieBon | null> {
+async function analyzeBon(bytes: Uint8Array, mediaType: string, clienti: { nume: string; cui: string }[] = []): Promise<ExtractieBon | null> {
   try {
+    const clientiStr = clienti.length ? clienti.map(c => `${c.nume} (CUI ${c.cui})`).join('; ') : '(fără listă)'
     const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
     // Fara data de azi, modelul completa anul dupa propriile date de antrenament (22.10.2026 citit 2025-10-22).
     const azi = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Bucharest' }) // ora Romaniei (bon de la 00:30)
@@ -75,14 +76,14 @@ async function analyzeBon(bytes: Uint8Array, mediaType: string): Promise<Extract
       max_tokens: 500,
       messages: [{ role: 'user', content: [
         source,
-        { type: 'text', text: `Data de azi: ${azi}. Extrage datele acestui bon fiscal (de regula de la o benzinarie sau un magazin). Raspunde DOAR cu JSON: {"comerciant":"numele punctului de lucru/benzinariei emitente (locatia specifica, ex. \\"Petrom Gara Nicolina\\"), nu doar denumirea legala generica a societatii","cuiClient":"DOAR cifrele CUI/CIF-ul clientului, din campul etichetat \\"Client C.U.I./C.I.F.\\" sau \\"C.U.I. client\\" - un numar, eventual precedat de RO","suma":123.45,"dataBon":"AAAA-LL-ZZ","tip":"combustibil sau altul"}.
+        { type: 'text', text: `Data de azi: ${azi}. Extrage datele acestui bon fiscal (de regula de la o benzinarie sau un magazin). Raspunde DOAR cu JSON: {"comerciant":"numele punctului de lucru/benzinariei emitente (locatia specifica, ex. \\"Petrom Gara Nicolina\\"), nu doar denumirea legala generica a societatii","cuiClient":"DOAR cifrele CUI/CIF-ul clientului","suma":123.45,"tvaValoare":12.34,"dataBon":"AAAA-LL-ZZ","tip":"combustibil sau altul"}.
 
 Reguli:
-- "cuiClient" e DOAR sirul de cifre (codul fiscal), niciodata numele firmei. Bonul poate avea si un camp separat "Nume Client" cu numele firmei (ex. "ABXHOMES S.R.L.") - acela NU se pune in "cuiClient", il ignori complet. Daca bonul are explicit o rubrica de CUI/CIF pentru client, cu cifre, pune acele cifre; daca nu gasesti cifre clare pentru CUI-ul clientului, raspunde null. Foarte multe bonuri nu au deloc aceasta rubrica.
-- Nu confunda "cuiClient" cu CUI-ul/CIF-ul emitentului (comerciantului/benzinariei), care apare de obicei in antet si NU trebuie pus in "cuiClient".
+- "suma" = TOTALUL de plata al bonului: linia mare "TOTAL:" de langa modul de plata (NUMERAR / CARTE CREDIT), egala cu cantitate × pret unitar. NU pune "TOTAL TAXE" si NU coloana "VALOARE" din tabelul de TVA de la finalul bonului - acelea sunt DOAR TVA-ul, o suma mult mai mica. EXEMPLU: daca pe bon scrie "TOTAL: 325,91", "TOTAL TAXE: 56,56" si tabelul "A-21,00%  56,56  325,91", atunci suma = 325,91 (NICIODATA 56,56). Totalul real e cel mai mare dintre numerele de plata.
+- "tvaValoare" = valoarea TVA de pe bon ("TOTAL TAXE" sau coloana VALOARE din tabelul de TVA) - o returnezi separat exact ca sa NU o confunzi cu "suma". null daca nu apare.
+- "cuiClient" = codul fiscal al CLIENTULUI (firma pe numele careia s-a emis bonul), DOAR cifre (eventual precedat de RO), niciodata numele firmei. Clientul e, aproape sigur, una dintre firmele noastre - alege care apare pe bon: ${clientiStr}. Cauta in zona "Client C.U.I./C.I.F." / "NUME CLIENT" sau un C.I.F. din CORPUL bonului. NU folosi C.I.F.-ul din ANTET, care e al benzinariei emitente (ex. OMV Petrom RO11201891) - acela nu e client. Daca vezi NUMELE clientului (ex. "ABXHOMES S.R.L.") dar cifrele CUI nu se citesc clar, intoarce CUI-ul firmei corespunzatoare din lista de mai sus. Daca nicio firma din lista nu apare pe bon, raspunde null.
 - "comerciant": daca bonul are atat denumirea legala completa (ex. "S.C. OMV PETROM MARKETING S.R.L.") cat si un nume de punct de lucru/locatie (ex. "PETROM GARA NICOLINA"), foloseste punctul de lucru/locatia - e mai util pentru identificare, chiar daca denumirea legala e mai proeminenta vizual.
-- "dataBon": data tiparita pe bon, cu anul citit exact de pe bon (ex. 22.10.2026 -> 2026-10-22); nu presupune anul. Bonul nu poate fi din viitor fata de data de azi.
-- "suma" e suma totala platita (campul "Total"/"Total de plata").
+- "dataBon": data tiparita pe bon (de obicei jos, langa "NUMAR BON"), cu anul citit exact de pe bon (ex. 02.11.2026 -> 2026-11-02); nu presupune anul si nu folosi numere de bon/tranzactie drept data. Bonul nu poate fi din viitor fata de data de azi.
 - "tip" e "combustibil" daca bonul contine produse petroliere (motorina, benzina, GPL, EURO diesel, Premium, Efix, Jet A1 sau similare) sau statia e o benzinarie; altfel "altul".
 - Lasa null campurile pe care nu le gasesti cu certitudine. Nu inventa date.` },
       ] }],
@@ -92,12 +93,19 @@ Reguli:
     if (!match) return null
     const parsed = JSON.parse(match[0])
     const cuiClient = typeof parsed.cuiClient === 'string' ? parsed.cuiClient.trim() : null
+    // Plasa de siguranta pentru "suma": TVA-ul (21% max in RO) e mereu mult sub total (total ≈ 5.8× TVA
+    // la 21%). Daca modelul a luat din greseala valoarea TVA ca suma (ex. 56,56 in loc de 325,91),
+    // numarul citit e <= ~2× TVA - atunci il lasam GOL (mai bine completat manual decat gresit la
+    // potrivirea cu extrasul), nu stocam o suma falsa.
+    const tva = typeof parsed.tvaValoare === 'number' && parsed.tvaValoare > 0 ? parsed.tvaValoare : null
+    let suma = typeof parsed.suma === 'number' ? parsed.suma : null
+    if (suma != null && tva != null && suma <= tva * 2) suma = null
     return {
       comerciant: typeof parsed.comerciant === 'string' ? parsed.comerciant : null,
       // cuiClient trebuie sa fie doar cifre (eventual precedate de RO) - modelul confunda uneori
       // campul CUI cu cel de "Nume Client" aflat imediat langa el si pune numele firmei aici.
       cuiClient: cuiClient && /^(RO)?\d{2,10}$/i.test(cuiClient) ? cuiClient : null,
-      suma: typeof parsed.suma === 'number' ? parsed.suma : null,
+      suma,
       // o data din viitor e o citire gresita - mai bine goala (se completeaza in lista) decat gresita
       dataBon: typeof parsed.dataBon === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.dataBon) && parsed.dataBon <= azi ? parsed.dataBon : null,
       tip: parsed.tip === 'combustibil' ? 'combustibil' : 'altul',
@@ -128,7 +136,9 @@ export async function GET(req: NextRequest) {
 }
 
 async function saveBon(sb: ReturnType<typeof getServiceSupabase>, firmaIncarcare: string, candidati: FirmaCandidat[], bytes: Uint8Array, mediaType: string, originalExtension: string, pageSuffix: string) {
-  const extracted = await analyzeBon(bytes, mediaType)
+  // Lista firmelor noastre (nume + CUI) ca sa stie modelul pe cine sa recunoasca drept CLIENT pe bon.
+  const clienti = candidati.map(c => ({ nume: c.nume, cui: c.cuiToate[0] || '' })).filter(c => c.cui)
+  const extracted = await analyzeBon(bytes, mediaType, clienti)
   const { firmaId, firmaNume, schimbata } = gasesteFirmaDupaCui(candidati, extracted?.cuiClient || null, firmaIncarcare)
 
   const details = [extracted?.comerciant, extracted?.suma != null ? `${extracted.suma}RON` : null].filter(Boolean).join('_')
