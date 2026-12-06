@@ -521,6 +521,11 @@ export default function BonuriClient({ firmaId, firmaSlug, firmaCui, firmaNume, 
                       onBlur={e => { const v = e.target.value || null; if (v !== b.data_bon) patchBon(b.id, { data_bon: v }) }}
                       style={{ width: '130px', fontSize: 'var(--fs-sm)', color: 'var(--c-cccccc)', background: 'var(--c-0d0d0d)', border: '1px solid var(--c-2a2a2a)', borderRadius: 'var(--r-sm)', padding: '4px 8px', outline: 'none' }}
                     />
+                    {b.created_at && (
+                      <span title={`Adăugat în platformă pe ${fmtData(b.created_at.slice(0, 10))} (data folosită la asociere)`} style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-777777)', whiteSpace: 'nowrap' }}>
+                        adăugat {fmtData(b.created_at.slice(0, 10))}
+                      </span>
+                    )}
                     {kind && (
                       <button onClick={() => togglePreview(b.id)} style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, color: open ? 'var(--c-dddddd)' : 'var(--accent)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
                         {open ? 'Ascunde' : 'Vezi'}
@@ -574,6 +579,7 @@ export default function BonuriClient({ firmaId, firmaSlug, firmaCui, firmaNume, 
                 <span style={{ flex: 1, fontSize: 'var(--fs-sm)', color: 'var(--c-777777)', textDecoration: 'line-through', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.comerciant || b.fisier_nume}</span>
                 {b.suma != null && <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-666666)' }}>{b.suma.toFixed(2)} RON</span>}
                 {b.data_bon && <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-666666)' }}>{fmtData(b.data_bon)}</span>}
+                {b.created_at && <span title="Data adăugării în platformă" style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-555555)' }}>adăugat {fmtData(b.created_at.slice(0, 10))}</span>}
                 <button onClick={() => deleteBon(b.id)} style={{ fontSize: 'var(--fs-xs)', color: 'var(--c-555555)', background: 'transparent', border: 'none', cursor: 'pointer' }}>✕</button>
               </div>
             ))}
