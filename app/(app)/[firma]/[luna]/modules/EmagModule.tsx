@@ -429,6 +429,9 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
   const avizTotal = data?.invoices.reduce((sum, inv) => sum + (Number(inv.valoare) || 0), 0) || 0
   const hasAviz = !!data?.documentId
   const orphanInvoices = data?.orphanInvoices || []
+  // numarul unui aviz eMAG arata ca „2027-4100090739” (AAAA-41……); daca are alt format (ex. C-MKTP-…,
+  // N/A), PDF-ul e de fapt o factura pusa din greseala la avize -> o semnalam ca sa poata fi stearsa.
+  const pareFactura = hasAviz && !!data?.avizNumber && !/\d{4}-41\d{8}/.test(data.avizNumber)
 
   // accepta si mai multe fisiere deodata (eMAG plateste de 3-4 ori pe luna): se incarca pe rand, toate pe aceeasi piata
   async function upload(files: FileList | File[]) {
@@ -471,10 +474,12 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
   return (
     <div style={{ background:'var(--c-111111)', border:`1px solid ${open ? `${tint(r,.25)}` : 'var(--c-1e1e1e)'}`, borderRadius:'var(--r-md)', overflow:'hidden', transition:'border-color .2s' }}>
       <button onClick={() => setOpen(v => !v)} style={{ width:'100%', display:'flex', alignItems:'center', gap:'12px', padding:'14px 18px', background:'transparent', border:'none', cursor:'pointer', textAlign:'left' }}>
-        <div style={{ width:'8px', height:'8px', borderRadius:'50%', flexShrink:0, background: hasAviz ? 'var(--success)' : orphanInvoices.length ? 'var(--accent)' : 'var(--c-2a2a2a)' }}/>
+        <div style={{ width:'8px', height:'8px', borderRadius:'50%', flexShrink:0, background: pareFactura ? 'var(--danger)' : hasAviz ? 'var(--success)' : orphanInvoices.length ? 'var(--accent)' : 'var(--c-2a2a2a)' }}/>
         <div style={{ flex:1, minWidth:0 }}>
           <div style={{ fontSize:'var(--fs-md)', fontWeight:600, color:'var(--c-e0e0e0)' }}>{label}</div>
-          {descriere && <div style={{ fontSize:'var(--fs-xs)', color:'var(--c-777777)', marginTop:'2px' }}>{descriere}</div>}
+          {pareFactura
+            ? <div style={{ fontSize:'var(--fs-xs)', color:'var(--danger)', marginTop:'2px', fontWeight:600 }}>⚠ Pare o factură ({data!.avizNumber}), nu un aviz — șterge-l cu ✕ și pune-l la „+ Factură"</div>
+            : descriere && <div style={{ fontSize:'var(--fs-xs)', color:'var(--c-777777)', marginTop:'2px' }}>{descriere}</div>}
         </div>
         {/* totalul incasat din aviz (randul Total); facturile retinute din el, separat - la Heyblu nu sunt facturi */}
         {hasAviz && <span style={{ fontSize:'var(--fs-xs)', fontWeight:600, color:'var(--success)', flexShrink:0, textAlign:'right' }}>

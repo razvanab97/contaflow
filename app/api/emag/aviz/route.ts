@@ -188,6 +188,12 @@ export async function POST(req: NextRequest) {
         .eq('tip_document', 'aviz_plata').eq('furnizor', c.taskKey).eq('numar_document', c.numar).limit(1)
       if (deja?.length) return NextResponse.json({ ok: true, existent: true, taskKey: c.taskKey, avizNumber: c.numar, eticheta: ETICHETA_PIATA[c.piata] })
       taskKey = c.taskKey
+    } else {
+      // upload pe o piata anume (campul „+ Adauga avize” / rândul de aviz): verificam totusi ca e CHIAR un aviz,
+      // ca sa nu ajunga o factura stocata ca „aviz” (ex. o factura de comision C-MKTP-… intr-un lot de PDF-uri).
+      let text = ''
+      try { text = String((await extractText(await getDocumentProxy(new Uint8Array(bytes)), { mergePages: true })).text || '') } catch {}
+      if (text && !esteAvizPlata(text)) return NextResponse.json({ error: 'PDF-ul nu pare un aviz de plată eMAG. Dacă e o factură, folosește „+ Factură” de la avizul potrivit sau „Încarcă tot” (sortează singur avizele de facturi).' }, { status: 422 })
     }
 
     let extracted: { numarAviz?:string; dataAviz?:string; facturi?:ExtractedInvoice[] } = {}
