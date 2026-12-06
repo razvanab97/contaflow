@@ -146,17 +146,30 @@ export default function BonuriClient({ firmaId, firmaSlug, firmaCui, firmaNume, 
       const res = await fetch('/api/bonuri/decupaj', { method: 'POST', body: fd })
       const data = await res.json().catch(() => ({}))
       const boxes: { x: number; y: number; width: number; height: number }[] = res.ok ? (data?.boxes || []) : []
-      if (!boxes.length) return [file]
+      // Un SINGUR bon (sau niciunul): păstrăm poza ÎNTREAGĂ, nu o decupăm. Decuparea pe un dreptunghi
+      // puțin prea strâns (mai ales la un bon înclinat) tăia din bon - ex. coloana sumelor din dreapta,
+      // „TOTAL". Fundalul rămas (masă/mână) nu deranjează: se vede tot bonul și tot textul, iar citirea
+      // datelor merge oricum pe toată poza. Decupăm DOAR când sunt MAI MULTE bonuri în aceeași poză -
+      // e singura cale să le separăm în bonuri distincte.
+      if (boxes.length < 2) return [file]
 
       const bitmap = await createImageBitmap(file)
       const baseName = file.name.replace(/\.[^.]+$/, '')
       const decupate: File[] = []
       for (let i = 0; i < boxes.length; i++) {
         const box = boxes[i]
-        const sx = Math.round(box.x * bitmap.width)
-        const sy = Math.round(box.y * bitmap.height)
-        const sw = Math.round(box.width * bitmap.width)
-        const sh = Math.round(box.height * bitmap.height)
+        // Margine de siguranță în jurul dreptunghiului detectat (în limitele imaginii), ca să nu tăiem
+        // din bon când estimarea vederii e puțin prea strânsă.
+        const padX = Math.max(0.03, box.width * 0.08)
+        const padY = Math.max(0.02, box.height * 0.04)
+        const bx = Math.max(0, box.x - padX)
+        const by = Math.max(0, box.y - padY)
+        const bw = Math.min(1 - bx, box.width + padX * 2)
+        const bh = Math.min(1 - by, box.height + padY * 2)
+        const sx = Math.round(bx * bitmap.width)
+        const sy = Math.round(by * bitmap.height)
+        const sw = Math.round(bw * bitmap.width)
+        const sh = Math.round(bh * bitmap.height)
         if (sw < 20 || sh < 20) continue
 
         const canvas = document.createElement('canvas')
@@ -167,8 +180,7 @@ export default function BonuriClient({ firmaId, firmaSlug, firmaCui, firmaNume, 
         ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh)
         const blob: Blob | null = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92))
         if (!blob) continue
-        const suffix = boxes.length > 1 ? `_scanat_${i + 1}` : '_scanat'
-        decupate.push(new File([blob], `${baseName}${suffix}.jpg`, { type: 'image/jpeg' }))
+        decupate.push(new File([blob], `${baseName}_scanat_${i + 1}.jpg`, { type: 'image/jpeg' }))
       }
       return decupate.length ? decupate : [file]
     } catch {
