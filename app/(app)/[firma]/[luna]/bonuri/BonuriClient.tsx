@@ -537,7 +537,10 @@ export default function BonuriClient({ firmaId, firmaSlug, firmaCui, firmaNume, 
                     <iframe src={`/api/bonuri/download?id=${b.id}&preview=1`} style={{ width: '100%', height: '65vh', border: '1px solid var(--c-262626)', borderRadius: 'var(--r-md)', marginTop: '8px', background: 'var(--c-ffffff)' }} />
                   )}
                   {open && kind === 'image' && (
-                    <img src={`/api/bonuri/download?id=${b.id}&preview=1`} alt={b.fisier_nume} style={{ width: '100%', maxHeight: '65vh', objectFit: 'contain', border: '1px solid var(--c-262626)', borderRadius: 'var(--r-md)', marginTop: '8px', background: 'var(--c-ffffff)' }} />
+                    // Bonul (bon fiscal) e o imagine înaltă și îngustă: o afișăm pe TOATĂ lățimea, cu
+                    // înălțimea naturală (fără plafon de 65vh + contain, care o strângea într-o fâșie
+                    // mică, ilizibilă) - așa se vede toată foaia și tot textul, se derulează pagina.
+                    <img src={`/api/bonuri/download?id=${b.id}&preview=1`} alt={b.fisier_nume} style={{ display: 'block', width: '100%', height: 'auto', border: '1px solid var(--c-262626)', borderRadius: 'var(--r-md)', marginTop: '8px', background: 'var(--c-ffffff)' }} />
                   )}
                 </div>
               )
