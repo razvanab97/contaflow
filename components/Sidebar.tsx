@@ -149,8 +149,8 @@ export default function Sidebar({ firme, lunaCurenta, lunaLabel, firmaAtiva, mod
                   style={isActive ? { color: 'var(--text-primary)', fontWeight: 600, background: 'var(--hover)' } : undefined}>
                   <span className="nav-icon"><span className="dot" style={{ background: f.culoare }} /></span>
                   <span className="nav-text">{f.nume.replace(' SRL', '')}</span>
-                  <span className="nav-meta" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: f.pct === 100 ? 'var(--success)' : f.pct > 0 ? 'var(--text-secondary)' : 'var(--text-muted)' }}>
-                    {f.pct}%
+                  <span className="nav-meta" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: f.pct === 100 ? 'var(--success)' : f.pct > 0 ? 'var(--text-secondary)' : 'var(--text-muted)' }}>
+                    <span style={{ minWidth: '2.6em', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{f.pct}%</span>
                     <ProgressRing pct={f.pct} size={16} stroke={2.5} label={false} color={f.culoare} title={`${f.pct}% din task-uri`} />
                   </span>
                 </Link>
