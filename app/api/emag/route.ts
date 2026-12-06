@@ -176,8 +176,12 @@ export async function DELETE(req: NextRequest) {
   if (!id) return NextResponse.json({ error: 'Factura lipsește' }, { status: 400 })
   const sb = getServiceSupabase()
   const { data: document } = await sb.from('documente').select('id,fisier_path').eq('id', id).single()
-  if (!document || !String(document.fisier_path).includes('/emag-calcul/'))
+  const path = String(document?.fisier_path || '')
+  // facturi Dante (emag-calcul) SI facturi din avize (emag-facturi, inclusiv cele „fara legatura cu avizul”)
+  if (!document || !(path.includes('/emag-calcul/') || path.includes('/emag-facturi/')))
     return NextResponse.json({ error: 'Factura eMAG nu a fost găsită' }, { status: 404 })
+  // daca factura era legata de un aviz, desfacem legatura ca sa nu ramana o referinta moarta
+  if (path.includes('/emag-facturi/')) await sb.from('emag_avize_facturi').update({ factura_document_id: null }).eq('factura_document_id', id)
   const { error } = await sb.from('documente').delete().eq('id', id)
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   await sb.storage.from('documente').remove([document.fisier_path])

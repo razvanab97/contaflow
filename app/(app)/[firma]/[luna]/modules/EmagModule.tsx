@@ -459,6 +459,11 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
     const res = await fetch(`/api/emag/aviz?id=${encodeURIComponent(data.documentId)}`, { method:'DELETE' })
     if (res.ok) await onChange()
   }
+  async function removeOrphan(id: string) {
+    if (!confirm('Ștergi factura?')) return
+    const res = await fetch(`/api/emag?id=${encodeURIComponent(id)}`, { method:'DELETE' })
+    if (res.ok) await onChange()
+  }
 
   async function renameAvizNumber(numar_document: string) {
     if (!data?.documentId || !numar_document.trim() || numar_document === data.avizNumber) return
@@ -539,6 +544,7 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
                       <span style={{ flex:1, minWidth:0, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{inv.numar_document || inv.fisier_nume}</span>
                       <VeziButon url={`/api/emag?docId=${encodeURIComponent(inv.id)}`} />
                       <a href={`/api/emag?docId=${encodeURIComponent(inv.id)}`} style={{ color:'var(--accent)', textDecoration:'none' }}>↓</a>
+                      <button onClick={() => removeOrphan(inv.id)} title="Șterge factura" style={{ fontSize:'var(--fs-xs)', color:'var(--danger)', background:'transparent', border:'none', cursor:'pointer', padding:0 }}>✕</button>
                     </div>
                   ))}
                 </div>
@@ -554,6 +560,7 @@ function AvizUploadRow({ taskKey, label, descriere, data, firmaId, lunaId, culoa
                       <span style={{ flex:1, minWidth:0, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{inv.numar_document || inv.fisier_nume}</span>
                       <VeziButon url={`/api/emag?docId=${encodeURIComponent(inv.id)}`} />
                       <a href={`/api/emag?docId=${encodeURIComponent(inv.id)}`} style={{ color:'var(--accent)', textDecoration:'none' }}>↓</a>
+                      <button onClick={() => removeOrphan(inv.id)} title="Șterge factura" style={{ fontSize:'var(--fs-xs)', color:'var(--danger)', background:'transparent', border:'none', cursor:'pointer', padding:0 }}>✕</button>
                     </div>
                   ))}
                 </div>
