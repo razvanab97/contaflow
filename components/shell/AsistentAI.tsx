@@ -13,7 +13,7 @@ type Item =
   | { tip: 'user'; text: string; fisiere?: string[]; imagini?: string[]; nrImagini?: number }  // imagini = previzualizari (doar in memorie)
   | { tip: 'ai'; text: string }
   | { tip: 'eroare'; text: string }
-  | { tip: 'confirma'; actiuni: Actiune[]; decis?: 'da' | 'nu' }
+  | { tip: 'confirma'; actiuni: Actiune[]; decis?: 'da' | 'nu' | 'expirat' }   // expirat = ai continuat cu alt mesaj in loc sa confirmi
 type Stare = { mesaje: unknown[]; items: Item[] }
 
 const CHEIE = 'cf-asistent-v1'
@@ -126,7 +126,8 @@ export default function AsistentAI({ open, onClose, firme, firma, luna, cale }: 
     if ((!intrebare && !fisiere.length && !imagini.length) || lucru) return
     const atasate = fisiere, poze = imagini
     setText(''); setFisiere([]); setImagini([]); setEroareImg('')
-    actualizeaza(s => ({ ...s, items: [...s.items, { tip: 'user', text: intrebare || (atasate.length ? 'Am atașat facturi.' : poze.length === 1 ? 'Am lipit o imagine.' : 'Am lipit imagini.'), fisiere: atasate.map(f => f.name), ...(poze.length ? { imagini: poze.map(p => p.previzualizare) } : {}) }] }))
+    // Orice card de confirmare rămas nedecis e abandonat când continui cu alt mesaj (serverul închide tool_use-ul lui): îl marcăm „anulat”, ca să nu rămână buton mort.
+    actualizeaza(s => ({ ...s, items: [...s.items.map(it => it.tip === 'confirma' && !it.decis ? { ...it, decis: 'expirat' as const } : it), { tip: 'user', text: intrebare || (atasate.length ? 'Am atașat facturi.' : poze.length === 1 ? 'Am lipit o imagine.' : 'Am lipit imagini.'), fisiere: atasate.map(f => f.name), ...(poze.length ? { imagini: poze.map(p => p.previzualizare) } : {}) }] }))
     let context = ''
     if (atasate.length) {
       setLucru(`Încarc ${atasate.length} ${atasate.length === 1 ? 'factură' : 'facturi'} în Inbox Facturi…`)
@@ -219,7 +220,7 @@ export default function AsistentAI({ open, onClose, firme, firma, luna, cale }: 
           : <div key={i} className={css.confirm}>
             <div className={css.confirmTitle}>Confirmă modificarea</div>
             {it.actiuni.map(a => <div key={a.id} className={css.action}>• {a.descriere}</div>)}
-            {it.decis ? <div className={css.decided}>{it.decis === 'da' ? '✓ Confirmat' : '✕ Refuzat'}</div>
+            {it.decis ? <div className={css.decided}>{it.decis === 'da' ? '✓ Confirmat' : it.decis === 'nu' ? '✕ Refuzat' : '⋯ Anulat — ai continuat cu alt mesaj'}</div>
               : <div className={css.actions}><button type="button" className={css.yes} disabled={!!lucru} onClick={() => decide(i, true)}>✓ Confirmă</button><button type="button" className={css.no} disabled={!!lucru} onClick={() => decide(i, false)}>Refuză</button></div>}
           </div>)}
         {lucru && <div className={css.status} role="status"><span className={css.dots}><i /><i /><i /></span>{lucru}</div>}

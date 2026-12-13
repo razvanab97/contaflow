@@ -70,9 +70,23 @@ export async function POST(req: NextRequest) {
           }
           mesaje.push({ role: 'user', content: rezultate })
         } else {
-          mesaje.push({ role: 'user', content: imagini.length
-            ? [...imagini.map(i => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType, data: i.data } })), { type: 'text' as const, text: text || 'Uită-te la imaginea atașată.' }]
-            : text })
+          // Daca ultima replica a modelului cere o unealta cu confirmare, dar utilizatorul a trimis alt mesaj
+          // (text / imagini / facturi atasate) in loc sa apese Confirma/Refuza, blocul `tool_use` ramane
+          // neinchis. Il inchidem cu `tool_result` (mereu primele blocuri) in ACELASI mesaj nou, altfel
+          // Anthropic da 400 („tool_use ids ... without tool_result blocks immediately after"), iar la eroare
+          // istoricul rupt ramane in browser si pica la fel la fiecare mesaj urmator. Asa se auto-vindeca.
+          const ultim = mesaje[mesaje.length - 1]
+          const inchideri: Anthropic.Beta.BetaToolResultBlockParam[] = ultim?.role === 'assistant' && Array.isArray(ultim.content)
+            ? ultim.content.filter((b): b is Anthropic.Beta.BetaToolUseBlockParam => b.type === 'tool_use')
+                .map(b => ({ type: 'tool_result', tool_use_id: b.id, content: 'Acțiune neconfirmată — utilizatorul a continuat cu alt mesaj. Nu o relua fără să fie cerută din nou.' }))
+            : []
+          if (inchideri.length || imagini.length)
+            mesaje.push({ role: 'user', content: [
+              ...inchideri,
+              ...imagini.map(i => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType, data: i.data } })),
+              { type: 'text' as const, text: text || 'Uită-te la imaginea atașată.' },
+            ] })
+          else mesaje.push({ role: 'user', content: text })
         }
 
         // 2. Bucla agentului.
